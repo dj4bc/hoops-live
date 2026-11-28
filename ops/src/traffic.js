@@ -39,14 +39,23 @@ const iso = (ts) => new Date(ts).toISOString().replace(/\.\d+Z$/, 'Z');
 
 // ---------- Cloudflare GraphQL ----------
 
+// Cloudflare's analytics API is sometimes slow: give each query 20 s and try once more after a
+// timeout or a 5xx before showing an error for that panel.
 async function gql(env, dims, from, to, opts = {}) {
+  try { return await gqlOnce(env, dims, from, to, opts); } catch (e) {
+    if (!/timeout|aborted|HTTP 5\d\d/i.test(String(e && e.message))) throw e;
+    return gqlOnce(env, dims, from, to, opts);
+  }
+}
+
+async function gqlOnce(env, dims, from, to, opts = {}) {
   const query = 'query($a: String!, $from: Time!, $to: Time!) { viewer { accounts(filter: { accountTag: $a }) { rows: rumPageloadEventsAdaptiveGroups(limit: ' + (opts.limit || 5000) +
     ', filter: { datetime_geq: $from, datetime_lt: $to }' + (opts.orderBy ? ', orderBy: [' + opts.orderBy + ']' : '') + ') { count sum { visits } dimensions { ' + dims + ' } } } } }';
   const res = await fetch(GQL, {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + env.CF_API_TOKEN, 'Content-Type': 'application/json' },
     body: JSON.stringify({ query, variables: { a: env.CF_ACCOUNT_ID, from: iso(from), to: iso(to) } }),
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(20000),
   });
   const j = await res.json().catch(() => null);
   if (!res.ok || !j || (j.errors && j.errors.length)) {
@@ -169,7 +178,9 @@ export async function traffic(env, req, ctx) {
     if (hit) return hit.json();
   }
   const data = await build(env, range, Date.now());
-  if (cache) ctx.waitUntil(cache.put(cacheKey, new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=' + CACHE_SEC } })));
+  // A partial answer (a panel failed) is only kept for a minute, so a reload soon tries again.
+  const maxAge = data.errors && data.errors.length ? 60 : CACHE_SEC;
+  if (cache) ctx.waitUntil(cache.put(cacheKey, new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'max-age=' + maxAge } })));
   return data;
 }
 
