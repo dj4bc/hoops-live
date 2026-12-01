@@ -88,3 +88,11 @@ test('scraper quiet uses the sleep line when the agent reports it', () => {
   // a sleep line from before the last restart doesn't count
   assert.deepEqual(evaluate(base({ now: t, agent: { ts: t - 30000, data: agent({ logs: { errors10m: 0, scraperLastLoop: null, scraperSleepingSince: t - 3 * 86400000 } }).data } })).map((x) => x.k), ['scraper_stalled']);
 });
+
+test('scraper finds no action-log events', () => {
+  const logs = { errors10m: 0, scraperLastLoop: now - 60000, noEvents15m: 2, noEventsLatest: '[warn] match 1 NO EVENTS FOUND but score=9:21' };
+  const p = evaluate(base({ agent: agent({ logs }) }));
+  assert.deepEqual(p.map((x) => x.k), ['scraper_no_events']);
+  assert.equal(overall(p), 'bad');
+  assert.equal(evaluate(base({ agent: agent({ logs: Object.assign({}, logs, { noEvents15m: 0 }) }) })).length, 0);
+});

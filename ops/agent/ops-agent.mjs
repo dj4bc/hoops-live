@@ -152,7 +152,14 @@ function logs() {
   const q = run('journalctl', ['-u', 'foul-scraper', '--grep', 'quiet hours', '-n', '1', '-o', 'short-iso', '--no-pager', '-q']).trim().split('\n').pop() || '';
   const qm = q.match(/^(\S+)\s/);
   const scraperSleepingSince = /quiet hours: sleeping/.test(q) && qm ? (Date.parse(qm[1]) || null) : null;
-  return { errors10m: errs.length, recent: errs.slice(-5).reverse().map(trim), scraperLastLoop: lastLoop, liveOfOurs, staleIgnored, scraperSleepingSince };
+  // "NO EVENTS FOUND but score=a:b": the scraper found an empty action log for a game that has a score,
+  // which means BasketballConnect's page changed and the scraper can't read it (as on 1 Dec 2026).
+  // The scraper logs it at most once per game every 10 minutes, so look back 15 to keep the alert steady.
+  const noEv = journal('foul-scraper', '-15min').filter((l) => /NO EVENTS FOUND/.test(l));
+  return {
+    errors10m: errs.length, recent: errs.slice(-5).reverse().map(trim), scraperLastLoop: lastLoop, liveOfOurs, staleIgnored, scraperSleepingSince,
+    noEvents15m: noEv.length, noEventsLatest: noEv.length ? trim(noEv[noEv.length - 1]) : null,
+  };
 }
 
 // Push alerts: today's start/final notifications ("...: sent 3/3") and subscriber count ("total=N").
