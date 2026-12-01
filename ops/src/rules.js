@@ -76,6 +76,7 @@ export function evaluate(s) {
     if (scraper && scraper.active === 'active' && d.logs && !d.logs.scraperLastLoop && scraper.since && now - scraper.since > 15 * 60000 && !scraperAsleep(now, d.logs, scraper.since)) {
       add('scraper_stalled', 'warn', 'Foul scraper has gone quiet', 'Running, but no "matches list" log line for 10 minutes. It may be stuck.');
     }
+    if (d.logs && d.logs.noEvents15m > 0) add('scraper_no_events', 'bad', "Scraper can't read BasketballConnect's action log", 'Games have a score but the scraper found no events, so fouls have stopped updating. BC has probably changed its page. ' + (d.logs.noEventsLatest || ''));
     if (d.logs && d.logs.errors10m >= LIMITS.scraperErrors10m) add('scraper_errors', 'warn', 'Scraper is logging errors', d.logs.errors10m + ' in the last 10 minutes. Latest: ' + ((d.logs.recent || [])[0] || ''));
     for (const g of (d.games || [])) {
       if (!g.live) continue;
