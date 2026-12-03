@@ -11,9 +11,15 @@ window.HOOPS_CONFIG = {
   // Live fouls (Linode scraper) and game alerts. Only used for clubs with Plus.
   foulsBase: 'https://fouls.adamforb.es',
   pushBase: 'https://fouls.adamforb.es/push',
+  // Welcome card for first-time visitors (top of Game day). title defaults to "Welcome to <club>".
+  welcome: { intro: 'Every game, score and venue for your club in one place.' },
   // Clubs whose team pages show the team stat tracker button. Empty while it is tested on Lions Den.
   trackerClubs: [],
   timeZone: 'Australia/Adelaide',
+  // Normal game length in minutes, tip-off to final siren. A competition can set its own gameMins.
+  // A game still LIVE on BasketballConnect an hour after that shows as UNFINALISED (yellow dot) and
+  // moves from "Live now" to "Waiting on result" on Game day until BasketballConnect ends it.
+  gameMins: 60,
   liveRefreshMs: 60000,
   // Competitions. The whole competition is loaded once and filtered by club in the browser.
   competitions: [
@@ -22,6 +28,12 @@ window.HOOPS_CONFIG = {
       sourceUrl: 'https://registration.basketballconnect.com/livescoreSeasonFixture?organisationKey=c5f5cbe6-a575-4514-a3a6-f37128456e37&yearId=9&competitionUniqueKey=0a2ff4f2-c35d-41ed-8495-9473080b64c6&divisionId=All'
     }
   ],
+  // Game changes shown on Game day until each game's start time. BasketballConnect already
+  // flags postponed games, so those show by themselves; venue moves and late forfeits are not
+  // flagged, so list them here. id = the BasketballConnect match id.
+  // type: 'moved', 'postponed', 'cancelled' or 'forfeit'. note (optional) is shown next to it.
+  // Old entries can stay: they stop showing once the game starts.
+  gameChanges: [],
   // Clubs. `match` is a regular expression for the club's team names in BasketballConnect.
   // Only clubs with `plus: true` get their logo, colours, sponsors, live fouls and alerts.
   clubs: [

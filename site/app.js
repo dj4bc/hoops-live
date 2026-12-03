@@ -180,6 +180,9 @@ function gameStatus(st, startTime, m) {
     return parts.filter((p) => !/^grading season$/i.test(p)).map((p) => p.replace(/^Division /, 'Div ')).join(' · ');
   }
 
+  // Manual game changes from config.js (venue moves are not flagged by BasketballConnect).
+  const CHANGES = new Map((CFG.gameChanges || []).map((c) => [Number(c.id), c]));
+
   function normalise(sets) {
     const games = [];
     sets.forEach(({ comp, json }) => (json.rounds || []).forEach((rd) => {
@@ -189,6 +192,8 @@ function gameStatus(st, startTime, m) {
         if (!((t1 && t1.lions) || (t2 && t2.lions))) return;
         const st = (m.matchStatus || '').toUpperCase();
         const vc = m.venueCourt || {}, v = vc.venue || {};
+        const ch = CHANGES.get(m.id) || {};
+        const off = /POSTPONED|CANCEL|ABANDON/.test(st) || ch.type === 'postponed' || ch.type === 'cancelled' || ch.type === 'forfeit';
         games.push({
           id: m.id,
           round: rd.name || ('Round ' + ((rd.sequence || 0) + 1)),
@@ -197,8 +202,12 @@ function gameStatus(st, startTime, m) {
           divisionShort: [comp.label === 'Juniors' ? '' : comp.label, shortDivision(rd.division && rd.division.name)].filter(Boolean).join(' · '),
           start: new Date(m.startTime),
           comp,
-          postponed: /POSTPONED|CANCEL|ABANDON/.test(st),
-          status: gameStatus(st, m.startTime, m),
+          postponed: off,
+          offLabel: ch.type === 'forfeit' ? 'Forfeit' : /CANCEL/.test(st) || ch.type === 'cancelled' ? 'Cancelled' : /ABANDON/.test(st) ? 'Abandoned' : 'Postponed',
+          moved: !off && ch.type === 'moved',
+          changeNote: ch.note || '',
+          // No 4-hour guess here: a game BasketballConnect never ends shows as unfinalised (TBC) instead.
+          status: st === 'ENDED' ? 'final' : (st && !/POSTPONED|CANCEL|ABANDON/.test(st) ? 'live' : 'upcoming'),
           t1, t2,
           s1: m.team1Score, s2: m.team2Score,
           r1: m.team1ResultId, r2: m.team2ResultId,
@@ -212,6 +221,13 @@ function gameStatus(st, startTime, m) {
         });
       });
     }));
+    // Unfinalised: still LIVE on BasketballConnect an hour after its scheduled finish (tip-off plus the
+    // comp's game length). Usually the scorer stopped entering it. It clears once BasketballConnect ends it.
+    const nowMs = Date.now();
+    games.forEach((g) => {
+      const mins = g.comp.gameMins || CFG.gameMins || 60;
+      g.unfinal = g.status === 'live' && nowMs > g.start.getTime() + (mins + 60) * 60e3;
+    });
     games.sort((a, b) => a.start - b.start);
 
     const teams = new Map();
@@ -243,7 +259,7 @@ function gameStatus(st, startTime, m) {
       else if (them && them.lions) res = 'CD';
       else if ((su || 0) === 0 && (sth || 0) === 0) res = 'NR';
       else res = su > sth ? 'W' : su < sth ? 'L' : 'D';
-    } else if (g.status === 'live') res = 'LIVE';
+    } else if (g.status === 'live') res = g.unfinal ? 'UF' : 'LIVE';
     if (isAll() && g.status === 'final' && !g.bye) res = null;
     return { g, us, them, su, sth, home, res };
   }
@@ -255,9 +271,15 @@ function gameStatus(st, startTime, m) {
   const ageNum = (a) => (a === 'Senior' ? 90 : a === 'Reserves' ? 91 : parseInt(String(a).replace(/\D/g, ''), 10) || 0);
   const teamSort = (a, b) => ageNum(a.age) - ageNum(b.age) || a.gender.localeCompare(b.gender) || a.short.localeCompare(b.short, undefined, { numeric: true });
 
-  const BADGE_TEXT = { W: 'W', L: 'L', D: 'D', CD: 'CD', NR: 'N/R', BYE: 'BYE', LIVE: 'LIVE' };
-  const BADGE_LABEL = { W: 'Win', L: 'Loss', D: 'Draw', CD: 'Club derby', NR: 'No result', BYE: 'Bye', LIVE: 'Live' };
+  const BADGE_TEXT = { W: 'W', L: 'L', D: 'D', CD: 'CD', NR: 'N/R', BYE: 'BYE', LIVE: 'LIVE', UF: 'TBC' };
+  const BADGE_LABEL = { W: 'Win', L: 'Loss', D: 'Draw', CD: 'Club derby', NR: 'No result', BYE: 'Bye', LIVE: 'Live', UF: 'Unfinalised: waiting on the final result' };
   const badge = (res, sm) => res ? '<span class="badge ' + res + (sm ? ' sm' : '') + '" title="' + BADGE_LABEL[res] + '" aria-label="' + BADGE_LABEL[res] + '">' + BADGE_TEXT[res] + '</span>' : '';
+  // A final with no score recorded (shown as N/R).
+  const noResult = (g) => g.status === 'final' && !g.bye && !(g.s1 || 0) && !(g.s2 || 0);
+  /* Postponed and moved games stay flagged on Game day until their scheduled start. */
+  const changeActive = (g) => (g.postponed || g.moved) && !g.bye && g.status === 'upcoming' && g.start.getTime() > Date.now();
+  const changePill = (g) => g.postponed ? '<span class="chg off">' + esc(g.offLabel) + '</span>' : g.moved ? '<span class="chg moved">Venue change</span>' : '';
+  const venueText = (g) => g.venueShort + (g.court ? ' · ' + g.court : '');
   const mapsUrl = (g) => g.lat && g.lng
     ? 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(g.lat + ',' + g.lng)
     : 'https://www.google.com/maps/search/?api=1&query=' + encodeURIComponent(g.venue);
@@ -278,27 +300,28 @@ function gameStatus(st, startTime, m) {
     if (opts.showRound) sub.push(g.round);
     if (opts.showDivision !== false && g.divisionShort) sub.push(g.divisionShort);
     if (!g.bye) sub.push(g.venueShort + (g.court ? ' ' + g.court.replace('Court ', 'Ct ') : ''));
+    if (g.postponed && g.status === 'upcoming' && !opts.showDate) sub.push(dayLabel(g.start) + ' ' + time(g.start));
     if (g.status !== 'upcoming' || opts.showDate) sub.push(g.status === 'upcoming' ? fDay.format(g.start) : whenShort(g.start));
     let right = '';
     if (g.bye) right = badge('BYE');
-    else if (g.postponed) right = '<span class="when">Postponed</span>';
+    else if (g.postponed) right = changePill(g);
     else if (g.status === 'upcoming') right = '<span class="when">' + esc(opts.showDate ? time(g.start) : dayLabel(g.start) + '<br>' + time(g.start)).replace('&lt;br&gt;', '<br>') + '</span>';
     else right = '<span class="score">' + esc(v.su) + '–' + esc(v.sth) + '</span>' + badge(v.res);
     const href = (!g.bye && g.status !== 'upcoming') ? '#/game/' + g.id : '#/team/' + v.us.id;
     const tag = opts.link === false ? 'div' : 'a';
     return '<' + tag + ' class="row"' + (tag === 'a' ? ' href="' + href + '"' : '') + '>' +
-      (g.bye ? '' : logo(v.them, 30)) + '<div class="row-main"><span class="row-title">' + esc(title) + ' <span class="vs">' + esc(opponentText(v)) + '</span></span>' +
+      (g.bye ? '' : logo(v.them, 30)) + '<div class="row-main"><span class="row-title">' + esc(title) + ' <span class="vs">' + esc(opponentText(v)) + '</span>' + (g.moved && changeActive(g) ? ' ' + changePill(g) : '') + '</span>' +
       '<span class="row-sub">' + esc(sub.join(' · ')) + '</span></div>' + right + '</' + tag + '>';
   }
 
   function liveCard(g) {
     const v = view(g);
-    const fin = g.status === 'final';
-    return '<a class="live-card' + (fin ? ' fin' : '') + '" href="#/game/' + g.id + '" data-final="' + g.id + '">' +
-      '<div class="live-top">' + (fin ? '' : '<span class="live-dot"></span>') + '<span class="label">' + (fin ? 'FINAL' : 'LIVE') + '</span><span class="div">' + esc(g.divisionShort) + '</span></div>' +
+    const fin = g.status === 'final', uf = !fin && g.unfinal;
+    return '<a class="live-card' + (fin ? ' fin' : uf ? ' unfinal' : '') + '" href="#/game/' + g.id + '" data-final="' + g.id + '">' +
+      '<div class="live-top">' + (fin ? '' : '<span class="live-dot"></span>') + '<span class="label">' + (fin ? 'FINAL' : uf ? 'UNFINALISED' : 'LIVE') + '</span><span class="div">' + esc(g.divisionShort) + '</span></div>' +
       '<div class="live-lines"><span class="t1">' + logo(v.us, 26) + esc(groupName(v.us) + ' ' + v.us.short) + '</span><span class="s1" data-gs="us" data-g="' + g.id + '">' + esc(shownScore(g, v, 'us')) + '</span>' +
       '<span class="t2">' + logo(v.them, 26) + esc(v.them ? v.them.short : '') + '</span><span class="s2" data-gs="them" data-g="' + g.id + '">' + esc(shownScore(g, v, 'them')) + '</span></div>' +
-      (CFG.foulsBase ? '<div class="tick" data-tick="' + g.id + '" aria-live="polite"></div>' : '') +
+      (uf ? '<div class="uf-note" data-since="' + g.id + '">Waiting on the final result</div>' : CFG.foulsBase ? '<div class="tick" data-tick="' + g.id + '" aria-live="polite"></div>' : '') +
       '<span class="live-foot">' + esc((fin ? 'Full time · ' : '') + g.venueShort + ' · ' + g.court) + ' · tap for the box score</span></a>';
   }
 
@@ -325,28 +348,49 @@ function gameStatus(st, startTime, m) {
     const ages = Array.from(new Set(Array.from(DATA.teams.values()).map((t) => t.age).filter(Boolean))).sort((a, b) => ageNum(a) - ageNum(b));
     const games = DATA.games.filter(gameMatches);
     const justDone = (g) => g.status === 'final' && justFinal.has(g.id) && now - justFinal.get(g.id) < 15 * 60e3;
-    const live = games.filter((g) => g.status === 'live' || justDone(g));
+    const live = games.filter((g) => (g.status === 'live' && !g.unfinal) || justDone(g));
+    // Unfinalised games from the last two days wait in their own spot until BasketballConnect ends them.
+    const waiting = games.filter((g) => g.unfinal && !g.bye && g.start.getTime() > now - 2 * 864e5);
     const horizon = now + 8 * 864e5;
-    const upcoming = games.filter((g) => g.status === 'upcoming' && !g.bye && !g.postponed && g.start.getTime() > now - 3 * 3600e3 && g.start.getTime() < horizon);
-    const recent = games.filter((g) => g.status === 'final' && !justDone(g) && !g.bye && g.start.getTime() > now - 2 * 864e5).reverse();
+    const upcoming = games.filter((g) => g.status === 'upcoming' && !g.bye && (g.postponed ? changeActive(g) : g.start.getTime() > now - 3 * 3600e3) && g.start.getTime() < horizon);
+    const changed = upcoming.filter(changeActive);
+    const playing = upcoming.filter((g) => !g.postponed);
+    // Finals with no score recorded (shown as N/R) are left out here; they still show in Results.
+    const recent = games.filter((g) => g.status === 'final' && !justDone(g) && !g.bye && !noResult(g) && g.start.getTime() > now - 2 * 864e5).reverse();
     let html = '';
 
     const mine = myTeamIds().filter((id) => DATA.teams.has(id)).map((id) => DATA.teams.get(id)).sort(teamSort);
     if (mine.length) {
       html += '<section><h2 class="section-title">' + (mine.length > 1 ? 'My teams' : 'My team') + '</h2><div class="grid">' + mine.map((t) => {
         const tg = teamGames(t.id);
-        const next = tg.find((g) => g.status !== 'final' && !g.postponed);
-        const last = tg.filter((g) => g.status === 'final').pop();
+        const next = tg.find((g) => g.status !== 'final' && !g.unfinal && (!g.postponed || changeActive(g)));
+        const last = tg.filter((g) => g.status === 'final' || g.unfinal).pop();
         return '<div class="card mine"><div class="card-head"><h3>' + esc(groupName(t) + ' ' + t.short) + '</h3><a class="meta" href="#/team/' + t.id + '">Team page</a>' + bellButton(t) + '</div>' +
           (next ? gameRow(next, { teamId: t.id, showDivision: false }) : '<div class="empty">No more games scheduled.</div>') +
           (last ? gameRow(last, { teamId: t.id, showDivision: false }) : '') + '</div>';
       }).join('') + '</div></section>';
     }
 
+    html = welcomeCard() + html;
     html += '<div class="page-head"><div><div class="eyebrow">' + esc(fLongDay.format(new Date())) + '</div><h1 class="page-title">Game day</h1>' +
-      '<div class="page-sub">' + (live.length ? live.length + ' live · ' : '') + upcoming.length + ' ' + ourWord() + (upcoming.length === 1 ? ' game' : ' games') + ' in the next week</div></div></div>' + clubChips() + filterChips(ages);
+      '<div class="page-sub">' + (live.length ? live.length + ' live · ' : '') + playing.length + ' ' + ourWord() + (playing.length === 1 ? ' game' : ' games') + ' in the next week</div></div></div>' + clubChips() + filterChips(ages);
+
+    if (changed.length) {
+      const nOff = changed.filter((g) => g.postponed).length, nMoved = changed.length - nOff;
+      html += '<section class="changes" aria-label="Game changes"><div class="changes-head"><h2>Game changes</h2><span>' +
+        [...['Postponed', 'Cancelled', 'Abandoned', 'Forfeit'].map((l) => { const n = changed.filter((g) => g.postponed && g.offLabel === l).length; return n ? n + ' ' + (l === 'Forfeit' ? (n === 1 ? 'forfeit' : 'forfeits') : l.toLowerCase()) : ''; }), nMoved ? nMoved + ' venue change' + (nMoved === 1 ? '' : 's') : ''].filter(Boolean).join(' · ') + '</span></div>' +
+        changed.map((g) => {
+          const v = view(g);
+          const what = g.postponed ? 'Was ' + venueText(g) : 'Now at ' + venueText(g);
+          return '<a class="row" href="#/team/' + v.us.id + '"><div class="age-tile"><b>' + esc(v.us.tile) + '</b><span>' + esc(v.us.sex.toUpperCase()) + '</span></div>' +
+            '<div class="row-main"><span class="row-title">' + esc(v.us.short) + ' <span class="vs">' + esc(opponentText(v)) + '</span></span>' +
+            '<span class="row-sub">' + esc(dayLabel(g.start) + ' ' + time(g.start) + ' · ' + what + (g.changeNote ? ' · ' + g.changeNote : '')) + '</span></div>' + changePill(g) + '</a>';
+        }).join('') + '</section>';
+    }
 
     if (live.length) html += '<section><h2 class="section-title">Live now</h2><div class="live-grid">' + live.map(liveCard).join('') + '</div></section>';
+    if (waiting.length) html += '<section><h2 class="section-title">Waiting on result</h2><div class="live-grid">' + waiting.map(liveCard).join('') + '</div>' +
+      '<p class="fine">' + (waiting.length === 1 ? 'This game' : 'These games') + ' finished over an hour ago but BasketballConnect hasn\'t finalised the result yet. The score is the last one entered. ' + (waiting.length === 1 ? 'It drops' : 'They drop') + ' off here once the result is final.</p></section>';
 
     if (recent.length) {
       html += '<section><h2 class="section-title">Just finished</h2><div class="card">' + recent.slice(0, 8).map((g) => gameRow(g, { showAge: true })).join('') + '</div>' +
@@ -370,9 +414,10 @@ function gameStatus(st, startTime, m) {
           html += '<section><div class="slot-head"><h3>' + esc(t) + '</h3><span>' + games.length + (games.length === 1 ? ' game' : ' games') + '</span></div><div class="card">' +
             games.map((g) => {
               const v = view(g);
-              return '<a class="row" href="#/team/' + v.us.id + '">' + logo(v.them, 30) + '<div class="age-tile"><b>' + esc(v.us.tile) + '</b><span>' + esc(v.us.sex.toUpperCase()) + '</span></div>' +
+              const chg = changeActive(g);
+              return '<a class="row' + (g.postponed ? ' is-off' : g.moved && chg ? ' is-moved' : '') + '" href="#/team/' + v.us.id + '">' + logo(v.them, 30) + '<div class="age-tile"><b>' + esc(v.us.tile) + '</b><span>' + esc(v.us.sex.toUpperCase()) + '</span></div>' +
                 '<div class="row-main"><span class="row-title">' + esc(v.us.short) + ' <span class="vs">' + esc(opponentText(v)) + '</span></span>' +
-                '<span class="row-sub">' + esc(g.venueShort + ' · ' + g.court) + '</span></div></a>';
+                '<span class="row-sub">' + (g.moved && chg ? '<b>Now at ' + esc(venueText(g)) + '</b>' : esc(g.venueShort + ' · ' + g.court)) + '</span></div>' + (chg ? changePill(g) : '') + '</a>';
             }).join('') + '</div></section>';
         });
         html += '</div>';
@@ -492,16 +537,16 @@ function gameStatus(st, startTime, m) {
     if (!t) return '<div class="notice"><h2>Team not found</h2><a href="#/teams">All teams</a></div>';
     const rec = teamRecord(id);
     const tg = teamGames(id);
-    const live = tg.find((g) => g.status === 'live');
-    const upcoming = tg.filter((g) => g.status === 'upcoming');
+    const live = tg.find((g) => g.status === 'live' && !g.unfinal);
+    const upcoming = tg.filter((g) => g.status === 'upcoming' && (!g.postponed || changeActive(g)));
     const next = live || upcoming[0];
-    const results = tg.filter((g) => g.status === 'final').reverse();
+    const results = tg.filter((g) => g.status === 'final' || g.unfinal).reverse();
     const div = (next || tg[tg.length - 1] || {}).divisionShort || '';
     const mine = isMyTeam(id);
 
-    let html = '<p style="margin:0"><a href="#/teams">← All teams</a></p><div class="team-layout"><div style="display:flex;flex-direction:column;gap:20px">' +
-      '<section class="team-hero"><div class="team-hero-top">' + clubBadge(t.clubObj || CLUB, 64) + '<div class="team-hero-name"><div class="age">' + esc(groupName(t)) + '</div><h1>' + esc(t.short) + '</h1><div class="div">' + esc(div) + '</div></div>' +
-      '<button class="star" type="button" data-star="' + id + '" aria-pressed="' + mine + '">' + starIcon + (mine ? 'My team' : 'Add to my teams') + '</button></div>' +
+    let html = '<p style="margin:0"><a class="back-btn" href="#/teams"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>All teams</a></p><div class="team-layout"><div style="display:flex;flex-direction:column;gap:20px">' +
+      '<section class="team-hero">' + shareIconBtn('data-share-team="' + id + '"', 'Share ' + groupName(t) + ' ' + t.short) + '<div class="team-hero-top">' + clubBadge(t.clubObj || CLUB, 64) + '<div class="team-hero-name"><div class="age">' + esc(groupName(t)) + '</div><h1>' + esc(t.short) + '</h1><div class="div">' + esc(div) + '</div></div>' +
+      '<div class="hero-btns"><button class="star" type="button" data-star="' + id + '" aria-pressed="' + mine + '">' + starIcon + (mine ? 'My team' : 'Add to my teams') + '</button></div></div>' +
       '<div class="hero-stats"><div class="hero-stat"><span>Record</span><b>' + rec.W + '–' + rec.L + (rec.D ? '–' + rec.D : '') + '</b></div>' +
       '<div class="hero-stat"><span>For / against</span><b>' + rec.pf + '–' + rec.pa + '</b></div>' +
       '<div class="hero-stat"><span>Avg margin</span><b>' + (rec.avg > 0 ? '+' : '') + rec.avg + '</b></div></div>' + teamSponsor(t) + '</section>';
@@ -510,14 +555,16 @@ function gameStatus(st, startTime, m) {
     if (next) {
       const v = view(next, id);
       const isToday = dayKey(next.start) === todayKey();
-      html += '<section><h2 class="section-title">' + (live ? 'Live now' : 'Next game · ' + esc(next.round)) + '</h2><div class="next-card">' +
-        '<div class="next-top"><span class="tag' + (live || isToday ? '' : ' quiet') + '">' + (live ? 'LIVE ' + esc(v.su ?? 0) + '–' + esc(v.sth ?? 0) : isToday ? 'TODAY' : esc(dayLabel(next.start).toUpperCase())) + '</span>' +
+      const off = !live && next.postponed, moved = !live && next.moved && changeActive(next);
+      html += '<section><h2 class="section-title">' + (live ? 'Live now' : 'Next game · ' + esc(next.round)) + '</h2><div class="next-card' + (off ? ' is-off' : moved ? ' is-moved' : '') + '">' +
+        '<div class="next-top"><span class="tag' + (off ? ' off' : moved ? ' moved' : live || isToday ? '' : ' quiet') + '">' + (live ? 'LIVE ' + esc(v.su ?? 0) + '–' + esc(v.sth ?? 0) : off ? esc(next.offLabel.toUpperCase()) : moved ? 'VENUE CHANGE' : isToday ? 'TODAY' : esc(dayLabel(next.start).toUpperCase())) + '</span>' +
         '<strong>' + esc(fDay.format(next.start) + ' · ' + time(next.start)) + '</strong></div>' +
         (next.bye ? '<div class="next-opp">Bye</div>' :
           '<div><div class="page-sub">' + (v.home ? 'Home v' : 'Away to') + '</div><div class="next-opp">' + logo(v.them, 34) + esc(v.them.short) + '</div></div>' +
-          '<div class="next-venue">' + pin + '<span>' + esc(next.venue + ' · ' + next.court) + '</span></div>' +
+          (off ? '<div class="next-venue"><span>' + (next.offLabel === 'Forfeit' ? 'This game is a forfeit and will not be played.' : 'This game has been ' + esc(next.offLabel.toLowerCase()) + '. A new date will show here once BasketballConnect has it.') + (next.changeNote ? ' ' + esc(next.changeNote) : '') + '</span></div>' :
+          '<div class="next-venue">' + pin + '<span>' + (moved ? '<b>Moved to</b> ' : '') + esc(next.venue + ' · ' + next.court) + (moved && next.changeNote ? ' · ' + esc(next.changeNote) : '') + '</span></div>' +
           (live ? '<a class="btn" href="#/game/' + next.id + '">Live box score</a>' : '') +
-          '<a class="btn' + (live ? ' secondary' : '') + '" href="' + mapsUrl(next) + '" target="_blank" rel="noopener">Directions</a>') +
+          '<div class="next-btns">' + (off ? '' : '<button type="button" class="btn secondary share-game" data-share-game="' + next.id + '" data-team="' + id + '">' + shareIcon() + 'Share game</button>') + '<a class="btn' + (live ? ' secondary' : '') + '" href="' + mapsUrl(next) + '" target="_blank" rel="noopener">Directions</a></div>' + (off || live ? '' : remindBtn(next.id, id)))) +
         '</div></section>';
     }
     html += '<section data-ladder-wrap><h2 class="section-title">Ladder</h2><div class="card ladder-card" data-ladder="' + id + '"><div class="loading small"><span class="spinner" aria-hidden="true"></span> Loading ladder…</div></div></section>';
@@ -538,7 +585,8 @@ function gameStatus(st, startTime, m) {
 
     html += '<section><h2 class="section-title">Player stats · season</h2><div class="card stats-card" data-team-stats="' + id + '"><div class="loading small"><span class="spinner" aria-hidden="true"></span> Loading player stats…</div></div></section>';
 
-    const later = upcoming.filter((g) => g !== next);
+    // Fixtures lists every game still to play, the next one included, in date order.
+    const later = upcoming;
     if (later.length) html += '<section><h2 class="section-title">Fixtures</h2><div class="card">' + later.map((g) => gameRow(g, { teamId: id, link: false, showRound: true, showDate: true, showDivision: false })).join('') + '</div></section>';
     html += '<section data-finals="' + id + '" hidden></section>';
     return html + '</div></div>';
@@ -596,13 +644,13 @@ function gameStatus(st, startTime, m) {
     const g = DATA.games.find((x) => x.id === id);
     if (!g) return '<div class="notice"><h2>Game not found</h2><a href="#/results">All results</a></div>';
     const v = view(g);
-    const status = g.status === 'live' ? '<span class="tag">LIVE</span>' : g.status === 'final' ? '<span class="tag quiet">FINAL</span>' : '<span class="tag quiet">' + esc(dayLabel(g.start).toUpperCase() + ' ' + time(g.start)) + '</span>';
-    return '<p style="margin:0"><a href="#/team/' + v.us.id + '">← ' + esc(groupName(v.us) + ' ' + v.us.short) + '</a></p>' +
+    const status = g.unfinal ? '<span class="tag uf">UNFINALISED</span>' : g.status === 'live' ? '<span class="tag">LIVE</span>' : g.status === 'final' ? '<span class="tag quiet">FINAL</span>' : '<span class="tag quiet">' + esc(dayLabel(g.start).toUpperCase() + ' ' + time(g.start)) + '</span>';
+    return '<p style="margin:0"><a class="back-btn" href="#/team/' + v.us.id + '"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>' + esc(groupName(v.us) + ' ' + v.us.short) + '</a></p>' +
       '<section class="game-hero" data-final="' + g.id + '"><div class="next-top">' + status + '<span class="game-meta">' + esc(g.round + ' · ' + fDay.format(g.start) + ' · ' + time(g.start)) + '</span></div>' +
       '<div class="game-lines"><a href="#/team/' + v.us.id + '" class="gt">' + logo(v.us, 34) + esc(groupName(v.us) + ' ' + v.us.short) + '</a><span class="gs" data-gs="us" data-g="' + g.id + '">' + esc(g.status === 'upcoming' ? '–' : shownScore(g, v, 'us')) + '</span>' +
       '<span class="gt opp">' + logo(v.them, 34) + esc(v.them ? (v.them.lions ? v.them.short : v.them.club) : 'Bye') + '</span><span class="gs opp" data-gs="them" data-g="' + g.id + '">' + esc(g.status === 'upcoming' ? '–' : shownScore(g, v, 'them')) + '</span></div>' +
       (g.status === 'live' && CFG.foulsBase ? '<div class="tick" data-tick="' + g.id + '" aria-live="polite"></div>' : '') +
-      '<div class="game-meta">' + esc([g.divisionShort, g.venue + (g.court ? ' · ' + g.court : '')].filter(Boolean).join(' · ')) + (g.status === 'live' ? ' · updates every 30 seconds' : '') + '</div>' +
+      '<div class="game-meta">' + esc([g.divisionShort, g.venue + (g.court ? ' · ' + g.court : '')].filter(Boolean).join(' · ')) + (g.status === 'live' && !g.unfinal ? ' · updates every 30 seconds' : g.unfinal ? ' · waiting on BasketballConnect to finalise the result' : '') + '</div>' +
       (g.status !== 'upcoming' && CFG.foulsBase ? '<div class="lw" data-lw="' + g.id + '"' + (g.status === 'live' ? '' : ' hidden') + '></div>' : '') +
       (g.status !== 'upcoming' && !CFG.foulsBase && matchCentreUrl(g) ? '<a class="alog-btn" href="' + esc(matchCentreUrl(g)) + '" target="_blank" rel="noopener">' + (g.status === 'live' ? '<span class="alog-dot"></span>Live action log and fouls' : 'Action log on BasketballConnect') + ' ↗</a>' : '') + '</section>' +
       (g.status === 'upcoming' ? '<div class="notice">The box score appears here once the game starts.</div>' :
@@ -912,8 +960,34 @@ function gameStatus(st, startTime, m) {
     }));
     pollLiveCards.t = setTimeout(() => { if (!document.hidden && app.querySelector('.live-card [data-tick]')) pollLiveCards(); }, 30e3);
   }
+  // Unfinalised cards: one scraper read for when the action log last changed, and its last score.
+  function fillSince() {
+    if (!CFG.foulsBase) return;
+    app.querySelectorAll('[data-since]').forEach(async (el) => {
+      const g = DATA.games.find((x) => x.id === parseInt(el.dataset.since, 10));
+      if (!g) return;
+      try {
+        const res = await fetch(CFG.foulsBase.replace(/\/$/, '') + '/match-' + g.id + '.json', { cache: 'no-store' });
+        if (!res.ok) return;
+        const d = await res.json();
+        const at = Date.parse(d.changedAt || d.updatedAt) || 0;
+        if (!el.isConnected) return;
+        if (at) el.textContent = 'No updates since ' + (dayKey(new Date(at)) === todayKey() ? '' : fWeekday.format(new Date(at)) + ' ') + time(new Date(at));
+        const flow = (d.flow || []).filter((f) => Array.isArray(f) && f.length >= 3);
+        const last = flow[flow.length - 1];
+        if (last) {
+          const v = view(g);
+          const t1 = Math.max(num(g.s1), num(last[1])), t2 = Math.max(num(g.s2), num(last[2]));
+          const card = el.closest('.live-card');
+          const s1 = card.querySelector('[data-gs="us"]'), s2 = card.querySelector('[data-gs="them"]');
+          if (s1 && s2) { s1.textContent = v.home ? t1 : t2; s2.textContent = v.home ? t2 : t1; }
+        }
+      } catch (e) { /* keep "Waiting on the final result" */ }
+    });
+  }
   async function hydrateStats() {
     if (app.querySelector('.live-card [data-tick]')) pollLiveCards();
+    if (app.querySelector('[data-since]')) fillSince();
     app.querySelectorAll('[data-ladder]').forEach((el) => hydrateLadder(el));
     const foulsEl = app.querySelector('[data-fouls]');
     if (foulsEl) hydrateFouls(foulsEl);
@@ -1008,18 +1082,271 @@ function gameStatus(st, startTime, m) {
   // Round bell on each "My team" card: alerts for that team's game start and final score.
   function bellButton(t) {
     if (!PUSH) return '';
-    const name = groupName(t) + ' ' + t.short;
+    const name = [groupName(t), t.short].filter(Boolean).join(' ');
     if (isIOS() && !isStandalone()) return '<button type="button" class="bell" data-install aria-label="' + esc('Game alerts for ' + name + ': add to home screen first') + '">' + BELL(false) + '</button>';
     if (!pushSupported()) return '';
     const on = alertsOn() && bellIds().includes(t.id);
     return '<button type="button" class="bell' + (on ? ' on' : '') + '" data-bell="' + t.id + '" aria-pressed="' + on + '" aria-label="' + esc('Game alerts for ' + name) + '">' + BELL(on) + '</button>';
   }
+  // Share: icon matches the device (Apple square-arrow, Android three dots, link icon on computers).
+  // Phones open their own share sheet; computers (or no share sheet) copy the link.
+  const SHARE_OS = (() => {
+    const ua = navigator.userAgent || '';
+    if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'ios';
+    if (/Android/.test(ua)) return 'android';
+    return 'desktop';
+  })();
+  const canShareSheet = () => SHARE_OS !== 'desktop' && typeof navigator.share === 'function';
+  function shareIcon(size) {
+    const w = size || 17, a = '<svg width="' + w + '" height="' + w + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
+    if (!canShareSheet()) return a + '<path d="M10 14a5 5 0 0 0 7.1 0l3-3a5 5 0 0 0-7.1-7.1l-1.2 1.2"/><path d="M14 10a5 5 0 0 0-7.1 0l-3 3a5 5 0 0 0 7.1 7.1l1.2-1.2"/></svg>';
+    if (SHARE_OS === 'android') return a + '<circle cx="18" cy="5" r="2.6"/><circle cx="6" cy="12" r="2.6"/><circle cx="18" cy="19" r="2.6"/><path d="M8.3 10.8l7.4-4.3M8.3 13.2l7.4 4.3"/></svg>';
+    return a + '<path d="M12 3v12"/><path d="M7 8l5-5 5 5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>';
+  }
+  function shareIconBtn(attr, label) {
+    return '<button type="button" class="share-ic" ' + attr + ' aria-label="' + esc(canShareSheet() ? label : 'Copy link: ' + label) + '" title="' + (canShareSheet() ? 'Share' : 'Copy link') + '">' + shareIcon(19) + '</button>';
+  }
+  function shareUrl(hash) {
+    const u = new URL(location.href); u.hash = hash;
+    // The link opens the same club, even when it is shared from a club subdomain or after picking it.
+    if (CLUB && CLUB.slug) u.searchParams.set(SEL_KEY, CLUB.slug);
+    ['mock', 'pick'].forEach((k) => u.searchParams.delete(k));
+    return u.toString();
+  }
+  function gameLine(g, id) {
+    const v = view(g, id);
+    if (g.bye) return 'Bye, ' + fDay.format(g.start);
+    return (v.home ? 'v ' : 'away to ') + v.them.short + ', ' + fDay.format(g.start) + ' ' + time(g.start) + (g.venue ? ' at ' + g.venue + (g.court ? ', ' + g.court : '') : '');
+  }
+  function teamShare(id) {
+    const t = DATA.teams.get(id); if (!t) return null;
+    const name = [groupName(t), t.short].filter(Boolean).join(' ');
+    const live = teamGames(id).find((g) => g.status === 'live' && !g.unfinal);
+    const text = 'Check out ' + name + ' on ' + CFG.shortName + '! ' + (live ? 'They\'re playing right now. Follow the live score, plus results, ladder and player stats.' : 'Follow their results, ladder, player stats and live scores.');
+    return { title: name + ' · ' + CFG.shortName, text, url: shareUrl('#/team/' + id), name };
+  }
+  function gameShare(gid, id) {
+    const g = DATA.games.find((x) => x.id === gid); const t = DATA.teams.get(id); if (!g || !t) return null;
+    const name = [groupName(t), t.short].filter(Boolean).join(' ');
+    const live = g.status === 'live' && !g.unfinal;
+    const v = view(g, id);
+    const text = live ? name + ' are playing now: ' + (v.su ?? 0) + '–' + (v.sth ?? 0) + ' v ' + v.them.short : name + ' ' + gameLine(g, id);
+    return { title: name + ' · ' + CFG.shortName, text, url: shareUrl(live ? '#/game/' + gid : '#/team/' + id), name };
+  }
+  async function copyText(txt) {
+    try { await navigator.clipboard.writeText(txt); return true; } catch (e) { /* fall through */ }
+    try { const ta = document.createElement('textarea'); ta.value = txt; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.appendChild(ta); ta.select(); const ok = document.execCommand('copy'); ta.remove(); return ok; } catch (e) { return false; }
+  }
+  async function doShare(d) {
+    if (!d) return;
+    if (canShareSheet()) {
+      try { await navigator.share({ title: d.title, text: d.text, url: d.url }); return; }
+      catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    const ok = await copyText(d.url);
+    toast(ok ? '<span>✓ Link copied. Paste it anywhere to share ' + esc(d.name) + '.</span>' : '<span>Copy this link: ' + esc(d.url) + '</span>');
+  }
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-share-team], [data-share-game]');
+    if (!b) return;
+    e.preventDefault();
+    if (b.hasAttribute('data-share-team')) doShare(teamShare(parseInt(b.getAttribute('data-share-team'), 10)));
+    else doShare(gameShare(parseInt(b.getAttribute('data-share-game'), 10), parseInt(b.getAttribute('data-team'), 10)));
+  });
   function toast(html) {
     const old = document.querySelector('.toast'); if (old) old.remove();
     document.body.insertAdjacentHTML('beforeend', '<div class="toast" role="status">' + html + '</div>');
     const el = document.querySelector('.toast');
     clearTimeout(toast.t); toast.t = setTimeout(() => el.remove(), 4000);
   }
+  /* ---------- Game reminder (team managers) ----------
+     "Remind team" on the Next game card opens a sheet: arrive-early chips, an optional note and two
+     link toggles. Send draws a small Game Day ticket (1200 × 630 PNG) on the phone and shares it with
+     the note and links as the caption. The caption is copied too, because Messenger often drops the
+     text when an image is shared, so a manager can paste it under the image. */
+  const REMIND_KEY = 'hoops.remind'; // directions off by default
+  const remindPrefs = () => { try { return Object.assign({ arrive: 10, dir: false, live: true }, JSON.parse(localStorage.getItem(REMIND_KEY) || '{}')); } catch (e) { return { arrive: 10, dir: false, live: true }; } };
+  const saveRemindPrefs = (p) => { try { localStorage.setItem(REMIND_KEY, JSON.stringify(p)); } catch (e) { /* fine */ } };
+  const MEGAPHONE = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10v4a1 1 0 0 0 1 1h3l6 4V5L7 9H4a1 1 0 0 0-1 1z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19.5 5.5a9 9 0 0 1 0 13"/></svg>';
+  function remindBtn(gid, id) {
+    return '<button type="button" class="btn remind-btn" data-remind="' + gid + '" data-team="' + id + '">' + MEGAPHONE + 'Remind team</button>';
+  }
+  let REMIND = null; // { g, t, v, blob, url, seq }
+  let qrLib = null;
+  function loadQr() {
+    if (window.qrcode) return Promise.resolve(window.qrcode);
+    if (!qrLib) qrLib = new Promise((res) => {
+      const s = document.createElement('script'); s.src = 'vendor/qrcode.js?v=1';
+      s.onload = () => res(window.qrcode || null); s.onerror = () => { qrLib = null; res(null); };
+      document.head.appendChild(s);
+      setTimeout(() => res(window.qrcode || null), 4000);
+    });
+    return qrLib;
+  }
+  // The team's club logo goes on the ticket. It is loaded with CORS so the canvas can still be saved;
+  // a logo host that doesn't allow that just leaves the ticket without a logo.
+  const logoImgs = new Map();
+  function loadShield(c) {
+    const src = c && (c.logo || c.bcLogo);
+    if (!src) return Promise.resolve(null);
+    if (!logoImgs.has(src)) logoImgs.set(src, new Promise((res) => { const i = new Image(); i.crossOrigin = 'anonymous'; i.referrerPolicy = 'no-referrer'; i.onload = () => res(i); i.onerror = () => res(null); i.src = src; setTimeout(() => res(null), 4000); }));
+    return logoImgs.get(src);
+  }
+  // Dark text on a light accent (e.g. Panthers gold), white on a dark one.
+  const inkFor = (hex) => { const m = /^#?([0-9a-f]{6})$/i.exec(String(hex).trim()); if (!m) return '#fff'; const n = parseInt(m[1], 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255; return (0.299 * r + 0.587 * g + 0.114 * b) > 160 ? '#14181F' : '#fff'; };
+  const fWeek = { format: (d) => fDay.format(d).replace(',', '') };
+  const remindName = (t) => [groupName(t), t.short].filter(Boolean).join(' ');
+  function remindLink(r) { return shareUrl('#/game/' + r.g.id); }
+  // A short, readable maps link by venue name ("maps.google.com/?q=State+Basketball+Centre+Wayville"), for chat messages.
+  function shortMapsUrl(g) {
+    const words = String(g.venue || '').replace(/[()]/g, ' ').trim().split(/\s+/).filter(Boolean);
+    return words.length ? 'https://maps.google.com/?q=' + words.map(encodeURIComponent).join('+') : mapsUrl(g);
+  }
+  function remindCaption(r, p, note) {
+    const g = r.g, v = r.v;
+    const lines = ['🏀 ' + remindName(r.t) + ' ' + (v.home ? 'v ' : 'away to ') + v.them.short,
+      '📅 ' + fWeek.format(g.start) + ' · ' + time(g.start) + (p.arrive ? ', arrive by ' + time(new Date(g.start - p.arrive * 60e3)) : ''),
+      '📍 ' + [g.venue, g.court].filter(Boolean).join(' · ')];
+    if (note) lines.push('', note);
+    if (p.dir || p.live) lines.push('');
+    if (p.dir) lines.push('🗺 Directions: ' + shortMapsUrl(g));
+    if (p.live) lines.push('📲 Live scores: ' + remindLink(r));
+    return lines.join('\n');
+  }
+  // Draws the ticket. Text shrinks to fit, so long team and venue names stay on the card.
+  async function drawTicket(r, p) {
+    const W = 1200, H = 630, c = document.createElement('canvas'); c.width = W; c.height = H;
+    const x = c.getContext('2d');
+    try { await Promise.all(['800 80px "Barlow Condensed"', '700 30px Inter', '600 26px Inter'].map((f) => document.fonts.load(f))); } catch (e) { /* system fonts */ }
+    const [shield, qr] = await Promise.all([loadShield(r.t.clubObj || CLUB), p.live ? loadQr() : null]);
+    const D = '"Barlow Condensed","Arial Narrow",sans-serif', B = 'Inter,system-ui,sans-serif';
+    const fit = (txt, weight, size, min, fam, maxW) => { let s = size; do { x.font = weight + ' ' + s + 'px ' + fam; if (x.measureText(txt).width <= maxW) break; s -= 2; } while (s > min); return s; };
+    const g = r.g, v = r.v;
+    // Colours come from the club's theme (applyClub sets the CSS variables), so every club gets its own ticket.
+    const css = getComputedStyle(document.documentElement), cv = (n, fb) => (css.getPropertyValue(n) || '').trim() || fb;
+    const acc = cv('--red', '#F28C28');
+    const C = { main: cv('--blue', '#2A3342'), deep: cv('--navy', '#1E2633'), accent: acc, accentInk: cv('--accent-ink', inkFor(acc)), hi: cv('--ticket-hi', acc), sub: cv('--head-sub', '#C9D4EC') };
+    x.fillStyle = C.deep; x.fillRect(0, 0, W, H);
+    // Watermark shield
+    if (shield) { x.globalAlpha = 0.07; x.drawImage(shield, 820, 120, 420, 420 * shield.height / shield.width); x.globalAlpha = 1; }
+    // Header band
+    x.fillStyle = C.main; x.fillRect(0, 0, W, 150);
+    if (shield) { const sh = Math.min(106, 96 * shield.height / shield.width); x.drawImage(shield, 40 + (96 - sh * shield.width / shield.height) / 2, 22, sh * shield.width / shield.height, sh); }
+    x.fillStyle = '#fff'; x.font = '800 88px ' + D; x.textBaseline = 'alphabetic'; x.fillText('GAME DAY', shield ? 160 : 40, 108);
+    x.textAlign = 'right';
+    x.fillStyle = C.hi; x.font = '700 34px ' + B; x.fillText((fWeek.format(g.start) + ' · ' + (v.home ? 'Home' : 'Away')).toUpperCase(), W - 40, 70);
+    const rd = /^game$/i.test(g.round || '') ? '' : String(g.round || '').toUpperCase(); // carnival pool games are all called "Game"
+    x.fillStyle = C.sub; fit(rd, '600', 28, 18, B, 420); x.fillText(rd, W - 40, 114);
+    x.textAlign = 'left';
+    // Teams
+    const us = remindName(r.t), them = v.them.short, vs = '  vs  ';
+    let s = 80;
+    for (; s > 40; s -= 2) { x.font = '800 ' + s + 'px ' + D; const w1 = x.measureText(us + them).width; x.font = '700 ' + Math.round(s * 0.6) + 'px ' + D; if (w1 + x.measureText(vs).width <= W - 80) break; }
+    x.font = '800 ' + s + 'px ' + D; x.fillStyle = '#fff'; x.fillText(us, 40, 250); let cx = 40 + x.measureText(us).width;
+    x.font = '700 ' + Math.round(s * 0.6) + 'px ' + D; x.fillStyle = C.sub; x.fillText(vs, cx, 250); cx += x.measureText(vs).width;
+    x.font = '800 ' + s + 'px ' + D; x.fillStyle = '#fff'; x.fillText(them, cx, 250);
+    // Tiles: tip-off, arrive by (red), venue + court. QR on the right when the live link is on.
+    const tiles = [['TIP-OFF', time(g.start), '']];
+    if (p.arrive) tiles.push(['ARRIVE BY', time(new Date(g.start - p.arrive * 60e3)), 'accent']);
+    tiles.push([(g.venueShort || g.venue || 'VENUE').toUpperCase(), g.court || '', '']);
+    const qrW = qr ? 200 : 0, right = W - 40 - (qr ? qrW + 24 : 0), gap = 20, tw = (right - 40 - gap * (tiles.length - 1)) / tiles.length, ty = 300, th = 180;
+    const rr = (X, Y, w, h, rad) => { x.beginPath(); x.moveTo(X + rad, Y); x.arcTo(X + w, Y, X + w, Y + h, rad); x.arcTo(X + w, Y + h, X, Y + h, rad); x.arcTo(X, Y + h, X, Y, rad); x.arcTo(X, Y, X + w, Y, rad); x.closePath(); };
+    tiles.forEach(([lab, val, bg], i) => {
+      const X = 40 + i * (tw + gap);
+      const acc = bg === 'accent';
+      x.fillStyle = acc ? C.accent : 'rgba(255,255,255,0.10)'; rr(X, ty, tw, th, 18); x.fill();
+      x.fillStyle = acc ? C.accentInk : C.sub; x.globalAlpha = acc ? 0.85 : 1; fit(lab, '700', 26, 16, B, tw - 40); x.fillText(lab, X + 20, ty + 50); x.globalAlpha = 1;
+      x.fillStyle = acc ? C.accentInk : '#fff'; fit(val, '800', 96, 40, D, tw - 40); x.fillText(val, X + 20, ty + 148);
+    });
+    if (qr) {
+      try {
+        const q = qr(0, 'M'); q.addData(remindLink(r)); q.make();
+        const n = q.getModuleCount(), pad = 12, cell = Math.floor((qrW - pad * 2) / n), size = cell * n, X = W - 40 - qrW, Y = ty - 10;
+        x.fillStyle = '#fff'; rr(X, Y, qrW, qrW, 14); x.fill();
+        const off = (qrW - size) / 2;
+        x.fillStyle = C.deep;
+        for (let rI = 0; rI < n; rI++) for (let cI = 0; cI < n; cI++) if (q.isDark(rI, cI)) x.fillRect(X + off + cI * cell, Y + off + rI * cell, cell, cell);
+      } catch (e) { /* no QR */ }
+    }
+    // Footer
+    x.fillStyle = C.sub; x.font = '600 26px ' + B; x.fillText(qr ? 'Scan for live scores and directions' : 'Live scores and directions', 40, 548);
+    x.fillStyle = '#fff'; x.font = '700 30px ' + B; x.fillText(location.host, 40, 586);
+    x.fillStyle = C.accent; x.fillRect(0, H - 22, W, 22);
+    return new Promise((res) => c.toBlob((b) => res(b), 'image/png'));
+  }
+  async function renderRemindPreview() {
+    const r = REMIND; if (!r) return;
+    const seq = ++r.seq, p = remindPrefs();
+    const send = document.querySelector('[data-remind-send]'); if (send) send.disabled = true;
+    const blob = await drawTicket(r, p);
+    if (!REMIND || seq !== r.seq) return;
+    r.blob = blob;
+    if (r.url) URL.revokeObjectURL(r.url);
+    r.url = blob ? URL.createObjectURL(blob) : '';
+    const img = document.querySelector('.rm-preview img'); if (img && r.url) img.src = r.url;
+    if (send) send.disabled = !blob;
+  }
+  function openRemind(gid, id) {
+    const g = DATA.games.find((x) => x.id === gid), t = DATA.teams.get(id);
+    if (!g || !t) return;
+    closeRemind();
+    REMIND = { g, t, v: view(g, id), blob: null, url: '', seq: 0 };
+    const p = remindPrefs();
+    const chips = [0, 10, 15, 20, 30].map((m) => '<button type="button" class="rm-chip" data-rm-arrive="' + m + '" aria-pressed="' + (p.arrive === m) + '">' + (m ? m + ' min' : 'Off') + '</button>').join('');
+    const tg = (k, label) => '<label class="rm-toggle"><span>' + label + '</span><input type="checkbox" data-rm-opt="' + k + '"' + (p[k] ? ' checked' : '') + '><i aria-hidden="true"></i></label>';
+    const w = document.createElement('div');
+    w.className = 'rm-wrap';
+    w.innerHTML = '<div class="a2hs-sheet-bg" data-rm-close></div><div class="rm-sheet" role="dialog" aria-modal="true" aria-labelledby="rm-t"><span class="a2hs-grab" aria-hidden="true"></span>' +
+      '<div class="rm-hd"><h2 id="rm-t">Game reminder</h2><span>' + esc(remindName(t)) + ' · ' + esc(fWeek.format(g.start) + ' ' + time(g.start)) + '</span><button type="button" class="ev-x" data-rm-close aria-label="Close">✕</button></div>' +
+      '<div class="rm-preview"><img alt="Game day ticket preview"><div class="loading small"><span class="spinner" aria-hidden="true"></span></div></div>' +
+      '<div class="rm-label">Arrive early</div><div class="rm-chips">' + chips + '</div>' +
+      '<label class="rm-label" for="rm-note">Note to team (optional)</label><textarea id="rm-note" class="rm-note" rows="2" maxlength="300" placeholder="e.g. Kylie can\'t score this week, can someone swap?"></textarea>' +
+      tg('dir', 'Include directions link') + tg('live', 'Include live scores link and QR') +
+      '<button type="button" class="rm-send" data-remind-send disabled>' + MEGAPHONE + 'Send to team chat</button>' +
+      '<p class="rm-hint">' + (canShareSheet() ? 'Pick Messenger, WhatsApp or Messages. The message is copied too, in case the chat drops it.' : 'Saves the image and copies the message, ready to paste into your team chat.') + '</p></div>';
+    document.body.appendChild(w);
+    renderRemindPreview();
+  }
+  function closeRemind() {
+    const w = document.querySelector('.rm-wrap'); if (!w) return false;
+    w.remove(); if (REMIND && REMIND.url) URL.revokeObjectURL(REMIND.url); REMIND = null; return true;
+  }
+  async function sendRemind() {
+    const r = REMIND; if (!r || !r.blob) return;
+    const p = remindPrefs(), noteEl = document.getElementById('rm-note');
+    const text = remindCaption(r, p, noteEl ? noteEl.value.trim() : '');
+    const file = new File([r.blob], 'game-day-' + r.g.id + '.png', { type: 'image/png' });
+    copyText(text); // not awaited, so the share sheet still opens from this tap
+    if (canShareSheet() && navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], text });
+        closeRemind();
+        toast('<span>✓ Sent. The message is also copied: paste it under the image if the chat dropped it.</span>');
+        return;
+      } catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    const a = document.createElement('a'); a.href = r.url; a.download = file.name; document.body.appendChild(a); a.click(); a.remove();
+    closeRemind();
+    toast('<span>✓ Image saved and message copied. Add the image to your team chat, then paste the message.</span>');
+  }
+  document.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-remind], [data-rm-close], [data-rm-arrive], [data-remind-send]');
+    if (!t) return;
+    if (t.hasAttribute('data-remind')) { e.preventDefault(); openRemind(parseInt(t.getAttribute('data-remind'), 10), parseInt(t.getAttribute('data-team'), 10)); return; }
+    if (t.hasAttribute('data-rm-close')) { closeRemind(); return; }
+    if (t.hasAttribute('data-rm-arrive')) {
+      const p = remindPrefs(); p.arrive = parseInt(t.getAttribute('data-rm-arrive'), 10); saveRemindPrefs(p);
+      document.querySelectorAll('[data-rm-arrive]').forEach((b) => b.setAttribute('aria-pressed', String(b === t)));
+      renderRemindPreview(); return;
+    }
+    if (t.hasAttribute('data-remind-send')) sendRemind();
+  });
+  document.addEventListener('change', (e) => {
+    const t = e.target.closest('[data-rm-opt]'); if (!t) return;
+    const p = remindPrefs(); p[t.getAttribute('data-rm-opt')] = t.checked; saveRemindPrefs(p);
+    if (t.getAttribute('data-rm-opt') === 'live') renderRemindPreview();
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeRemind(); });
   async function toggleBell(id) {
     const t = DATA.teams.get(id); const name = t ? groupName(t) + ' ' + t.short : 'this team';
     const ids = bellIds(); const turnOn = !(alertsOn() && ids.includes(id));
@@ -1259,7 +1586,7 @@ function gameStatus(st, startTime, m) {
     if (!el.isConnected) return;
     const lw = app.querySelector('[data-lw="' + id + '"]');
     const sn = app.querySelector('[data-stale="' + id + '"]');
-    if (sn) { const note = staleNote(d, g); sn.hidden = !note; sn.textContent = note; const tag = app.querySelector('.game-hero .tag'); if (tag && note) tag.textContent = 'NO UPDATES'; }
+    if (sn) { const note = staleNote(d, g); sn.hidden = !note; sn.textContent = note; const tag = app.querySelector('.game-hero .tag'); if (tag && note && !g.unfinal) tag.textContent = 'NO UPDATES'; }
     const pe = app.querySelector('[data-plays="' + id + '"]');
     if (pe) { if (d) renderPlays(pe, d, g, view(g)); else pe.hidden = true; }
     if (d) { renderFouls(el, d, g, view(g)); if (lw) renderLiveWorm(lw, d, g, view(g)); if (g.status === 'live') scoreMoments(g, d); } else if (lw) lw.hidden = true;
@@ -1495,21 +1822,96 @@ function gameStatus(st, startTime, m) {
   app.addEventListener('click', onSortHeader);
   app.addEventListener('keydown', onSortHeader);
 
+  /* ---------- welcome card for first-time visitors ---------- */
+  // Shown at the top of Game day for people who have never used the site on this phone. Gone for good
+  // after Got it / ✕ / Find my team, and after WELCOME_VISITS visits if they just ignore it. Never shown
+  // to anyone with My teams or alerts saved, anyone who used the site before it existed (any other
+  // hoops.* key on the phone apart from the picked club). In the home screen app the Add to home step is
+  // left out. Text comes from CFG.welcome; the title defaults to "Welcome to <club>".
+  const STORE_WELCOME = 'hoops.welcome';
+  const WELCOME_VISITS = 2;
+  const WELCOME_RETURNING = (() => { try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.indexOf('hoops.') === 0 && k !== STORE_WELCOME && k !== STORE_CLUB) return true; } } catch (e) { /* ignore */ } return false; })();
+  const welcomeSeen = (() => { const v = store.get(STORE_WELCOME); if (v === 'done' || WELCOME_RETURNING) return 'done'; const n = (parseInt(v || '0', 10) || 0) + 1; store.set(STORE_WELCOME, n > WELCOME_VISITS ? 'done' : String(n)); return n > WELCOME_VISITS ? 'done' : n; })();
+  let welcomeOn = false;
+  function welcomeWanted() {
+    return welcomeSeen !== 'done' && store.get(STORE_WELCOME) !== 'done' && !myTeamIds().length && !bellIds().length;
+  }
+  function welcomeCard() {
+    welcomeOn = welcomeWanted();
+    if (!welcomeOn) return '';
+    const W = CFG.welcome || {};
+    const STAR = '<svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2l3 7 7 .6-5.3 4.7 1.6 7.2L12 17.8 5.7 21.5l1.6-7.2L2 9.6 9 9z"></path></svg>';
+    const SEARCH = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><path d="M20 20l-4-4"></path></svg>';
+    const LIVE = '<svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="6" fill="currentColor"></circle><circle cx="12" cy="12" r="10" fill="none" stroke="currentColor" stroke-width="2" opacity=".4"></circle></svg>';
+    const SWAP = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h14l-4-4M20 16H6l4 4"></path></svg>';
+    const PHONE = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"></rect><path d="M11 18h2"></path></svg>';
+    const tip = (ico, html) => '<li><span class="wel-ico" aria-hidden="true">' + ico + '</span><span>' + html + '</span></li>';
+    const canInstall = !isStandalone() && (!!installPrompt || isIOS() || isAndroid());
+    const tips = [
+      tip(SEARCH, '<b>Find your team</b> on the Teams tab'),
+      tip(STAR, '<b>Add to my teams</b> and its games show first here'),
+      plusOn() ? tip(LIVE, '<b>Live games</b> show the score, fouls and the worm. Tap ' + BELL(false) + ' for alerts') : tip(LIVE, '<b>Live games</b> show the score as it happens'),
+      tip(SWAP, '<b>⇄ Club</b> at the top switches to another club or all games')
+    ].join('');
+    const install = canInstall
+      ? '<div class="wel-a2hs"><span><b>Start here: add it to your home screen.</b> ' + (inAppName() ? 'Open it in ' + browserName() + ' first, then add it. ' : '') + 'Then save your teams in the app so they stay saved.</span>' +
+        '<button type="button" class="wel-a2hs-go" data-install>' + (inAppName() ? COMPASS + 'Open in ' + browserName() : PHONE + 'Add to home screen') + '</button></div>'
+      : '';
+    return '<section class="welcome" aria-label="Welcome">' +
+      '<button type="button" class="wel-x" data-welcome-done aria-label="Close welcome">✕</button>' +
+      '<h2>' + esc(W.title || 'Welcome to ' + siteName()) + '</h2>' +
+      '<p class="wel-intro">' + esc(W.intro || 'Every game, score and venue in one place.') + '</p>' +
+      install + '<ul class="wel-tips">' + tips + '</ul>' +
+      '<div class="wel-btns"><a class="wel-go" href="#/teams" data-welcome-done>Find my team</a><button type="button" class="wel-ok" data-welcome-done>Got it</button></div></section>';
+  }
+  document.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-welcome-done]');
+    if (!t) return;
+    store.set(STORE_WELCOME, 'done');
+    welcomeOn = false;
+    const c = app.querySelector('.welcome');
+    if (c && t.tagName !== 'A') { c.remove(); route(); }
+  });
+
   /* ---------- add to home screen ---------- */
   // Android/desktop Chrome hand us an install prompt; iPhone needs the Share > Add to Home Screen steps.
   const siteName = () => (CLUB && !CLUB.all ? CLUB.name : CFG.siteName);
   const STORE_A2HS = 'hoops.a2hsLater';
   let installPrompt = null;
   const isAndroid = () => /Android/i.test(navigator.userAgent);
+  // Facebook, Messenger and Instagram open links in their own in-app browser, which can't add to home screen.
+  const inAppName = () => { const ua = navigator.userAgent; if (/Messenger/i.test(ua)) return 'Messenger'; if (/Instagram/i.test(ua)) return 'Instagram'; if (/FBAN|FBAV|FB_IAB|FBIOS|FB4A/i.test(ua)) return 'Facebook'; return ''; };
+  const browserName = () => isIOS() ? 'Safari' : 'Chrome';
+  const COMPASS = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M15.5 8.5l-2 5-5 2 2-5z"></path></svg>';
+  const COPY = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="12" height="12" rx="2"></rect><path d="M5 15V5a2 2 0 0 1 2-2h10"></path></svg>';
+  function openInBrowser() {
+    const url = location.origin + location.pathname;
+    if (isAndroid()) {
+      location.href = 'intent://' + location.host + location.pathname + '#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=' + encodeURIComponent(url) + ';end';
+    } else {
+      location.href = 'x-safari-' + location.href; // iOS 17+ opens this in Safari; older versions ignore it
+    }
+  }
+  async function copyLink() {
+    const url = location.origin + location.pathname;
+    let ok = false;
+    try { await navigator.clipboard.writeText(url); ok = true; } catch (err) {
+      const ta = document.createElement('textarea'); ta.value = url; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0';
+      document.body.appendChild(ta); ta.select();
+      try { ok = document.execCommand('copy'); } catch (e2) { ok = false; }
+      ta.remove();
+    }
+    toast(ok ? '<span>Link copied. Open ' + browserName() + ' and paste it in the address bar.</span>' : '<span>Couldn\'t copy. The link is ' + esc(url) + '</span>');
+  }
   function installBanner() {
-    if (isStandalone()) return '';
+    if (isStandalone() || welcomeOn) return '';
     const later = parseInt(store.get(STORE_A2HS) || '0', 10);
     if (later && Date.now() - later < 30 * 864e5) return '';
     if (!installPrompt && !isIOS() && !isAndroid()) return '';
     const phone = '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"></rect><path d="M11 18h2"></path></svg>';
     return '<section class="a2hs" aria-label="Add to home screen"><div class="a2hs-top"><img src="icon-192.png" alt="" width="56" height="56"><div><h2>' + esc(siteName()) + ' on your phone</h2>' +
       '<p>Scores, fixtures and venues one tap away, just like an app.</p></div></div>' +
-      '<button class="a2hs-go" type="button" data-install>' + phone + 'Add to home screen</button>' +
+      '<button class="a2hs-go" type="button" data-install>' + (inAppName() ? COMPASS + 'Open in ' + browserName() : phone + 'Add to home screen') + '</button>' +
       '<button class="a2hs-later" type="button" data-install-later>Not now</button></section>';
   }
   function installSheet() {
@@ -1518,8 +1920,24 @@ function gameStatus(st, startTime, m) {
     const steps = isIOS()
       ? ['Tap the <b>Share</b> button ' + share + ' in the browser toolbar', 'Scroll down and choose <b>Add to Home Screen</b> ' + plus, 'Tap <b>Add</b> in the top corner']
       : ['Tap the browser menu <b>⋮</b> in the top corner', 'Choose <b>Add to Home screen</b> or <b>Install app</b>', 'Tap <b>Add</b> or <b>Install</b>'];
+    const app2 = inAppName();
     const el = document.createElement('div');
     el.className = 'a2hs-sheet-wrap';
+    if (app2) {
+      const b = browserName();
+      el.innerHTML = '<div class="a2hs-sheet-bg" data-sheet-close></div><div class="a2hs-sheet" role="dialog" aria-modal="true" aria-label="Open in ' + b + '"><div class="a2hs-grab"></div>' +
+        '<div class="a2hs-sheet-hd"><img src="icon-192.png" alt="" width="52" height="52"><div><h2>Open in ' + b + ' first</h2><span>' + app2 + '\'s browser can\'t add apps to your home screen</span></div></div>' +
+        '<button class="a2hs-open" type="button" data-open-browser>' + COMPASS + 'Open in ' + b + '</button>' +
+        '<button class="a2hs-copy" type="button" data-copy-link>' + COPY + 'Copy link</button>' +
+        '<div class="a2hs-or">Nothing happened? Use one of these:</div>' +
+        '<div class="a2hs-step"><b>1</b><span>Tap <b>•••</b> in the top corner, then <b>Open in ' + (isIOS() ? 'Safari' : 'Chrome</b> or <b>Open in browser') + '</b></span></div>' +
+        '<div class="a2hs-step"><b>2</b><span>Or open ' + b + ' and <b>paste</b> the copied link</span></div>' +
+        '<div class="a2hs-or">Then tap <b>Add to home screen</b> again in ' + b + '.</div>' +
+        '<button class="a2hs-done" type="button" data-sheet-close>Close</button></div>';
+      document.body.appendChild(el);
+      el.querySelector('.a2hs-open').focus();
+      return;
+    }
     el.innerHTML = '<div class="a2hs-sheet-bg" data-sheet-close></div><div class="a2hs-sheet" role="dialog" aria-modal="true" aria-label="Add to home screen"><div class="a2hs-grab"></div>' +
       '<div class="a2hs-sheet-hd"><img src="icon-192.png" alt="" width="52" height="52"><div><h2>' + esc(siteName()) + '</h2><span>Add it to your home screen like an app</span></div></div>' +
       steps.map((t, i) => '<div class="a2hs-step"><b>' + (i + 1) + '</b><span>' + t + '</span></div>').join('') +
@@ -1530,8 +1948,10 @@ function gameStatus(st, startTime, m) {
   window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; if (DATA && !app.querySelector('.a2hs')) route(); });
   window.addEventListener('appinstalled', () => { installPrompt = null; const b = app.querySelector('.a2hs'); if (b) b.remove(); });
   document.addEventListener('click', async (e) => {
-    const t = e.target.closest('[data-install], [data-install-later], [data-sheet-close]');
+    const t = e.target.closest('[data-install], [data-install-later], [data-sheet-close], [data-open-browser], [data-copy-link]');
     if (!t) return;
+    if (t.hasAttribute('data-open-browser')) { openInBrowser(); return; }
+    if (t.hasAttribute('data-copy-link')) { copyLink(); return; }
     if (t.hasAttribute('data-sheet-close')) { const w = document.querySelector('.a2hs-sheet-wrap'); if (w) w.remove(); return; }
     if (t.hasAttribute('data-install-later')) { store.set(STORE_A2HS, String(Date.now())); const b = app.querySelector('.a2hs'); if (b) b.remove(); return; }
     if (installPrompt) {
@@ -1653,7 +2073,8 @@ function gameStatus(st, startTime, m) {
     root.setProperty('--blue', col ? col.primary : '#2A3342');
     root.setProperty('--navy', col ? col.dark : '#1E2633');
     root.setProperty('--red', col ? (col.accent || '#F28C28') : '#F28C28');
-    if (col && col.ink) root.setProperty('--accent-ink', col.ink); else root.removeProperty('--accent-ink');
+    // Text on accent buttons: the club's own ink colour, else dark on a light accent (Panthers gold) and white on a dark one.
+    if (col && col.ink) root.setProperty('--accent-ink', col.ink); else if (col && col.accent) root.setProperty('--accent-ink', inkFor(col.accent)); else root.removeProperty('--accent-ink');
     const meta = document.querySelector('meta[name="theme-color"]'); if (meta) meta.content = col ? col.primary : '#1E2633';
     renderHeader();
     renderSponsorFrame();
@@ -1838,7 +2259,8 @@ function gameStatus(st, startTime, m) {
 
   async function load(silent) {
     try {
-      const wasLive = new Set(DATA ? DATA.games.filter((g) => g.status === 'live').map((g) => g.id) : []);
+      // Unfinalised games are left out, so no siren plays when one is finally ended hours later.
+      const wasLive = new Set(DATA ? DATA.games.filter((g) => g.status === 'live' && !g.unfinal).map((g) => g.id) : []);
       RAW = await fetchAll();
       setBcLogos();
       if (CLUB && CLUB.independent) { independents(); renderHeader(); }
@@ -1862,7 +2284,7 @@ function gameStatus(st, startTime, m) {
       }
     }
     clearTimeout(refreshTimer);
-    const anyLive = DATA ? DATA.games.some((g) => g.status === 'live') : false;
+    const anyLive = DATA && DATA.games.some((g) => g.status === 'live' && !g.unfinal);
     const soon = DATA && DATA.games.some((g) => g.status === 'upcoming' && !g.postponed && Math.abs(g.start - Date.now()) < 3600e3);
     refreshTimer = setTimeout(() => { if (!document.hidden) load(true); else refreshTimer = null; }, anyLive || soon ? CFG.liveRefreshMs : 10 * 60e3);
   }
