@@ -564,7 +564,7 @@ function gameStatus(st, startTime, m) {
           (off ? '<div class="next-venue"><span>' + (next.offLabel === 'Forfeit' ? 'This game is a forfeit and will not be played.' : 'This game has been ' + esc(next.offLabel.toLowerCase()) + '. A new date will show here once BasketballConnect has it.') + (next.changeNote ? ' ' + esc(next.changeNote) : '') + '</span></div>' :
           '<div class="next-venue">' + pin + '<span>' + (moved ? '<b>Moved to</b> ' : '') + esc(next.venue + ' · ' + next.court) + (moved && next.changeNote ? ' · ' + esc(next.changeNote) : '') + '</span></div>' +
           (live ? '<a class="btn" href="#/game/' + next.id + '">Live box score</a>' : '') +
-          '<div class="next-btns">' + (off ? '' : '<button type="button" class="btn secondary share-game" data-share-game="' + next.id + '" data-team="' + id + '">' + shareIcon() + 'Share game</button>') + '<a class="btn' + (live ? ' secondary' : '') + '" href="' + mapsUrl(next) + '" target="_blank" rel="noopener">Directions</a></div>')) +
+          '<div class="next-btns">' + (off ? '' : '<button type="button" class="btn secondary share-game" data-share-game="' + next.id + '" data-team="' + id + '">' + shareIcon() + 'Share game</button>') + '<a class="btn' + (live ? ' secondary' : '') + '" href="' + mapsUrl(next) + '" target="_blank" rel="noopener">Directions</a></div>' + (off || live ? '' : remindBtn(next.id, id)))) +
         '</div></section>';
     }
     html += '<section data-ladder-wrap><h2 class="section-title">Ladder</h2><div class="card ladder-card" data-ladder="' + id + '"><div class="loading small"><span class="spinner" aria-hidden="true"></span> Loading ladder…</div></div></section>';
@@ -1159,6 +1159,194 @@ function gameStatus(st, startTime, m) {
     const el = document.querySelector('.toast');
     clearTimeout(toast.t); toast.t = setTimeout(() => el.remove(), 4000);
   }
+  /* ---------- Game reminder (team managers) ----------
+     "Remind team" on the Next game card opens a sheet: arrive-early chips, an optional note and two
+     link toggles. Send draws a small Game Day ticket (1200 × 630 PNG) on the phone and shares it with
+     the note and links as the caption. The caption is copied too, because Messenger often drops the
+     text when an image is shared, so a manager can paste it under the image. */
+  const REMIND_KEY = 'hoops.remind'; // directions off by default
+  const remindPrefs = () => { try { return Object.assign({ arrive: 10, dir: false, live: true }, JSON.parse(localStorage.getItem(REMIND_KEY) || '{}')); } catch (e) { return { arrive: 10, dir: false, live: true }; } };
+  const saveRemindPrefs = (p) => { try { localStorage.setItem(REMIND_KEY, JSON.stringify(p)); } catch (e) { /* fine */ } };
+  const MEGAPHONE = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10v4a1 1 0 0 0 1 1h3l6 4V5L7 9H4a1 1 0 0 0-1 1z"/><path d="M16.5 8.5a5 5 0 0 1 0 7"/><path d="M19.5 5.5a9 9 0 0 1 0 13"/></svg>';
+  function remindBtn(gid, id) {
+    return '<button type="button" class="btn remind-btn" data-remind="' + gid + '" data-team="' + id + '">' + MEGAPHONE + 'Remind team</button>';
+  }
+  let REMIND = null; // { g, t, v, blob, url, seq }
+  let qrLib = null;
+  function loadQr() {
+    if (window.qrcode) return Promise.resolve(window.qrcode);
+    if (!qrLib) qrLib = new Promise((res) => {
+      const s = document.createElement('script'); s.src = 'vendor/qrcode.js?v=1';
+      s.onload = () => res(window.qrcode || null); s.onerror = () => { qrLib = null; res(null); };
+      document.head.appendChild(s);
+      setTimeout(() => res(window.qrcode || null), 4000);
+    });
+    return qrLib;
+  }
+  // The team's club logo goes on the ticket. It is loaded with CORS so the canvas can still be saved;
+  // a logo host that doesn't allow that just leaves the ticket without a logo.
+  const logoImgs = new Map();
+  function loadShield(c) {
+    const src = c && (c.logo || c.bcLogo);
+    if (!src) return Promise.resolve(null);
+    if (!logoImgs.has(src)) logoImgs.set(src, new Promise((res) => { const i = new Image(); i.crossOrigin = 'anonymous'; i.referrerPolicy = 'no-referrer'; i.onload = () => res(i); i.onerror = () => res(null); i.src = src; setTimeout(() => res(null), 4000); }));
+    return logoImgs.get(src);
+  }
+  // Dark text on a light accent (e.g. Panthers gold), white on a dark one.
+  const inkFor = (hex) => { const m = /^#?([0-9a-f]{6})$/i.exec(String(hex).trim()); if (!m) return '#fff'; const n = parseInt(m[1], 16), r = n >> 16, g = (n >> 8) & 255, b = n & 255; return (0.299 * r + 0.587 * g + 0.114 * b) > 160 ? '#14181F' : '#fff'; };
+  const fWeek = { format: (d) => fDay.format(d).replace(',', '') };
+  const remindName = (t) => [groupName(t), t.short].filter(Boolean).join(' ');
+  function remindLink(r) { return shareUrl('#/game/' + r.g.id); }
+  // A short, readable maps link by venue name ("maps.google.com/?q=State+Basketball+Centre+Wayville"), for chat messages.
+  function shortMapsUrl(g) {
+    const words = String(g.venue || '').replace(/[()]/g, ' ').trim().split(/\s+/).filter(Boolean);
+    return words.length ? 'https://maps.google.com/?q=' + words.map(encodeURIComponent).join('+') : mapsUrl(g);
+  }
+  function remindCaption(r, p, note) {
+    const g = r.g, v = r.v;
+    const lines = ['🏀 ' + remindName(r.t) + ' ' + (v.home ? 'v ' : 'away to ') + v.them.short,
+      '📅 ' + fWeek.format(g.start) + ' · ' + time(g.start) + (p.arrive ? ', arrive by ' + time(new Date(g.start - p.arrive * 60e3)) : ''),
+      '📍 ' + [g.venue, g.court].filter(Boolean).join(' · ')];
+    if (note) lines.push('', note);
+    if (p.dir || p.live) lines.push('');
+    if (p.dir) lines.push('🗺 Directions: ' + shortMapsUrl(g));
+    if (p.live) lines.push('📲 Live scores: ' + remindLink(r));
+    return lines.join('\n');
+  }
+  // Draws the ticket. Text shrinks to fit, so long team and venue names stay on the card.
+  async function drawTicket(r, p) {
+    const W = 1200, H = 630, c = document.createElement('canvas'); c.width = W; c.height = H;
+    const x = c.getContext('2d');
+    try { await Promise.all(['800 80px "Barlow Condensed"', '700 30px Inter', '600 26px Inter'].map((f) => document.fonts.load(f))); } catch (e) { /* system fonts */ }
+    const [shield, qr] = await Promise.all([loadShield(r.t.clubObj || CLUB), p.live ? loadQr() : null]);
+    const D = '"Barlow Condensed","Arial Narrow",sans-serif', B = 'Inter,system-ui,sans-serif';
+    const fit = (txt, weight, size, min, fam, maxW) => { let s = size; do { x.font = weight + ' ' + s + 'px ' + fam; if (x.measureText(txt).width <= maxW) break; s -= 2; } while (s > min); return s; };
+    const g = r.g, v = r.v;
+    // Colours come from the club's theme (applyClub sets the CSS variables), so every club gets its own ticket.
+    const css = getComputedStyle(document.documentElement), cv = (n, fb) => (css.getPropertyValue(n) || '').trim() || fb;
+    const acc = cv('--red', '#F28C28');
+    const C = { main: cv('--blue', '#2A3342'), deep: cv('--navy', '#1E2633'), accent: acc, accentInk: cv('--accent-ink', inkFor(acc)), hi: cv('--ticket-hi', acc), sub: cv('--head-sub', '#C9D4EC') };
+    x.fillStyle = C.deep; x.fillRect(0, 0, W, H);
+    // Watermark shield
+    if (shield) { x.globalAlpha = 0.07; x.drawImage(shield, 820, 120, 420, 420 * shield.height / shield.width); x.globalAlpha = 1; }
+    // Header band
+    x.fillStyle = C.main; x.fillRect(0, 0, W, 150);
+    if (shield) { const sh = Math.min(106, 96 * shield.height / shield.width); x.drawImage(shield, 40 + (96 - sh * shield.width / shield.height) / 2, 22, sh * shield.width / shield.height, sh); }
+    x.fillStyle = '#fff'; x.font = '800 88px ' + D; x.textBaseline = 'alphabetic'; x.fillText('GAME DAY', shield ? 160 : 40, 108);
+    x.textAlign = 'right';
+    x.fillStyle = C.hi; x.font = '700 34px ' + B; x.fillText((fWeek.format(g.start) + ' · ' + (v.home ? 'Home' : 'Away')).toUpperCase(), W - 40, 70);
+    const rd = /^game$/i.test(g.round || '') ? '' : String(g.round || '').toUpperCase(); // carnival pool games are all called "Game"
+    x.fillStyle = C.sub; fit(rd, '600', 28, 18, B, 420); x.fillText(rd, W - 40, 114);
+    x.textAlign = 'left';
+    // Teams
+    const us = remindName(r.t), them = v.them.short, vs = '  vs  ';
+    let s = 80;
+    for (; s > 40; s -= 2) { x.font = '800 ' + s + 'px ' + D; const w1 = x.measureText(us + them).width; x.font = '700 ' + Math.round(s * 0.6) + 'px ' + D; if (w1 + x.measureText(vs).width <= W - 80) break; }
+    x.font = '800 ' + s + 'px ' + D; x.fillStyle = '#fff'; x.fillText(us, 40, 250); let cx = 40 + x.measureText(us).width;
+    x.font = '700 ' + Math.round(s * 0.6) + 'px ' + D; x.fillStyle = C.sub; x.fillText(vs, cx, 250); cx += x.measureText(vs).width;
+    x.font = '800 ' + s + 'px ' + D; x.fillStyle = '#fff'; x.fillText(them, cx, 250);
+    // Tiles: tip-off, arrive by (red), venue + court. QR on the right when the live link is on.
+    const tiles = [['TIP-OFF', time(g.start), '']];
+    if (p.arrive) tiles.push(['ARRIVE BY', time(new Date(g.start - p.arrive * 60e3)), 'accent']);
+    tiles.push([(g.venueShort || g.venue || 'VENUE').toUpperCase(), g.court || '', '']);
+    const qrW = qr ? 200 : 0, right = W - 40 - (qr ? qrW + 24 : 0), gap = 20, tw = (right - 40 - gap * (tiles.length - 1)) / tiles.length, ty = 300, th = 180;
+    const rr = (X, Y, w, h, rad) => { x.beginPath(); x.moveTo(X + rad, Y); x.arcTo(X + w, Y, X + w, Y + h, rad); x.arcTo(X + w, Y + h, X, Y + h, rad); x.arcTo(X, Y + h, X, Y, rad); x.arcTo(X, Y, X + w, Y, rad); x.closePath(); };
+    tiles.forEach(([lab, val, bg], i) => {
+      const X = 40 + i * (tw + gap);
+      const acc = bg === 'accent';
+      x.fillStyle = acc ? C.accent : 'rgba(255,255,255,0.10)'; rr(X, ty, tw, th, 18); x.fill();
+      x.fillStyle = acc ? C.accentInk : C.sub; x.globalAlpha = acc ? 0.85 : 1; fit(lab, '700', 26, 16, B, tw - 40); x.fillText(lab, X + 20, ty + 50); x.globalAlpha = 1;
+      x.fillStyle = acc ? C.accentInk : '#fff'; fit(val, '800', 96, 40, D, tw - 40); x.fillText(val, X + 20, ty + 148);
+    });
+    if (qr) {
+      try {
+        const q = qr(0, 'M'); q.addData(remindLink(r)); q.make();
+        const n = q.getModuleCount(), pad = 12, cell = Math.floor((qrW - pad * 2) / n), size = cell * n, X = W - 40 - qrW, Y = ty - 10;
+        x.fillStyle = '#fff'; rr(X, Y, qrW, qrW, 14); x.fill();
+        const off = (qrW - size) / 2;
+        x.fillStyle = C.deep;
+        for (let rI = 0; rI < n; rI++) for (let cI = 0; cI < n; cI++) if (q.isDark(rI, cI)) x.fillRect(X + off + cI * cell, Y + off + rI * cell, cell, cell);
+      } catch (e) { /* no QR */ }
+    }
+    // Footer
+    x.fillStyle = C.sub; x.font = '600 26px ' + B; x.fillText(qr ? 'Scan for live scores and directions' : 'Live scores and directions', 40, 548);
+    x.fillStyle = '#fff'; x.font = '700 30px ' + B; x.fillText(location.host, 40, 586);
+    x.fillStyle = C.accent; x.fillRect(0, H - 22, W, 22);
+    return new Promise((res) => c.toBlob((b) => res(b), 'image/png'));
+  }
+  async function renderRemindPreview() {
+    const r = REMIND; if (!r) return;
+    const seq = ++r.seq, p = remindPrefs();
+    const send = document.querySelector('[data-remind-send]'); if (send) send.disabled = true;
+    const blob = await drawTicket(r, p);
+    if (!REMIND || seq !== r.seq) return;
+    r.blob = blob;
+    if (r.url) URL.revokeObjectURL(r.url);
+    r.url = blob ? URL.createObjectURL(blob) : '';
+    const img = document.querySelector('.rm-preview img'); if (img && r.url) img.src = r.url;
+    if (send) send.disabled = !blob;
+  }
+  function openRemind(gid, id) {
+    const g = DATA.games.find((x) => x.id === gid), t = DATA.teams.get(id);
+    if (!g || !t) return;
+    closeRemind();
+    REMIND = { g, t, v: view(g, id), blob: null, url: '', seq: 0 };
+    const p = remindPrefs();
+    const chips = [0, 10, 15, 20, 30].map((m) => '<button type="button" class="rm-chip" data-rm-arrive="' + m + '" aria-pressed="' + (p.arrive === m) + '">' + (m ? m + ' min' : 'Off') + '</button>').join('');
+    const tg = (k, label) => '<label class="rm-toggle"><span>' + label + '</span><input type="checkbox" data-rm-opt="' + k + '"' + (p[k] ? ' checked' : '') + '><i aria-hidden="true"></i></label>';
+    const w = document.createElement('div');
+    w.className = 'rm-wrap';
+    w.innerHTML = '<div class="a2hs-sheet-bg" data-rm-close></div><div class="rm-sheet" role="dialog" aria-modal="true" aria-labelledby="rm-t"><span class="a2hs-grab" aria-hidden="true"></span>' +
+      '<div class="rm-hd"><h2 id="rm-t">Game reminder</h2><span>' + esc(remindName(t)) + ' · ' + esc(fWeek.format(g.start) + ' ' + time(g.start)) + '</span><button type="button" class="ev-x" data-rm-close aria-label="Close">✕</button></div>' +
+      '<div class="rm-preview"><img alt="Game day ticket preview"><div class="loading small"><span class="spinner" aria-hidden="true"></span></div></div>' +
+      '<div class="rm-label">Arrive early</div><div class="rm-chips">' + chips + '</div>' +
+      '<label class="rm-label" for="rm-note">Note to team (optional)</label><textarea id="rm-note" class="rm-note" rows="2" maxlength="300" placeholder="e.g. Kylie can\'t score this week, can someone swap?"></textarea>' +
+      tg('dir', 'Include directions link') + tg('live', 'Include live scores link and QR') +
+      '<button type="button" class="rm-send" data-remind-send disabled>' + MEGAPHONE + 'Send to team chat</button>' +
+      '<p class="rm-hint">' + (canShareSheet() ? 'Pick Messenger, WhatsApp or Messages. The message is copied too, in case the chat drops it.' : 'Saves the image and copies the message, ready to paste into your team chat.') + '</p></div>';
+    document.body.appendChild(w);
+    renderRemindPreview();
+  }
+  function closeRemind() {
+    const w = document.querySelector('.rm-wrap'); if (!w) return false;
+    w.remove(); if (REMIND && REMIND.url) URL.revokeObjectURL(REMIND.url); REMIND = null; return true;
+  }
+  async function sendRemind() {
+    const r = REMIND; if (!r || !r.blob) return;
+    const p = remindPrefs(), noteEl = document.getElementById('rm-note');
+    const text = remindCaption(r, p, noteEl ? noteEl.value.trim() : '');
+    const file = new File([r.blob], 'game-day-' + r.g.id + '.png', { type: 'image/png' });
+    copyText(text); // not awaited, so the share sheet still opens from this tap
+    if (canShareSheet() && navigator.canShare && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], text });
+        closeRemind();
+        toast('<span>✓ Sent. The message is also copied: paste it under the image if the chat dropped it.</span>');
+        return;
+      } catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    const a = document.createElement('a'); a.href = r.url; a.download = file.name; document.body.appendChild(a); a.click(); a.remove();
+    closeRemind();
+    toast('<span>✓ Image saved and message copied. Add the image to your team chat, then paste the message.</span>');
+  }
+  document.addEventListener('click', (e) => {
+    const t = e.target.closest('[data-remind], [data-rm-close], [data-rm-arrive], [data-remind-send]');
+    if (!t) return;
+    if (t.hasAttribute('data-remind')) { e.preventDefault(); openRemind(parseInt(t.getAttribute('data-remind'), 10), parseInt(t.getAttribute('data-team'), 10)); return; }
+    if (t.hasAttribute('data-rm-close')) { closeRemind(); return; }
+    if (t.hasAttribute('data-rm-arrive')) {
+      const p = remindPrefs(); p.arrive = parseInt(t.getAttribute('data-rm-arrive'), 10); saveRemindPrefs(p);
+      document.querySelectorAll('[data-rm-arrive]').forEach((b) => b.setAttribute('aria-pressed', String(b === t)));
+      renderRemindPreview(); return;
+    }
+    if (t.hasAttribute('data-remind-send')) sendRemind();
+  });
+  document.addEventListener('change', (e) => {
+    const t = e.target.closest('[data-rm-opt]'); if (!t) return;
+    const p = remindPrefs(); p[t.getAttribute('data-rm-opt')] = t.checked; saveRemindPrefs(p);
+    if (t.getAttribute('data-rm-opt') === 'live') renderRemindPreview();
+  });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeRemind(); });
   async function toggleBell(id) {
     const t = DATA.teams.get(id); const name = t ? groupName(t) + ' ' + t.short : 'this team';
     const ids = bellIds(); const turnOn = !(alertsOn() && ids.includes(id));
