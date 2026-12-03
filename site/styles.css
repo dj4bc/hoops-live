@@ -637,7 +637,8 @@ span.sp-logo, span.sp-cta { cursor: default; }
 .tag.uf { background: #F4B400; color: #1A1A1A; }
 
 /* Share: round icon in the team card corner, and Share game on the next-game card */
-.share-ic { position: absolute; top: 12px; right: 12px; width: 40px; height: 40px; border-radius: 50%; border: 0; background: rgba(255,255,255,.14); color: #fff; display: grid; place-items: center; cursor: pointer; padding: 0; }
+.share-ic { position: absolute; top: 12px; right: 12px; width: 40px; height: 40px; border-radius: 50%; border: 0; background: rgba(255,255,255,.14); color: #fff; cursor: pointer; padding: 0; margin: 0; line-height: 0; -webkit-appearance: none; appearance: none; }
+.share-ic svg { position: absolute; top: 50%; left: 50%; width: 19px; height: 19px; margin: -9.5px 0 0 -9.5px; display: block; }
 .share-ic:hover { background: rgba(255,255,255,.24); }
 .share-ic:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
 .team-hero-top { padding-right: 46px; }

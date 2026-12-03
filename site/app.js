@@ -1106,8 +1106,9 @@ function gameStatus(st, startTime, m) {
   }
   function shareUrl(hash) {
     const u = new URL(location.href); u.hash = hash;
-    if (EVENT && !isSeason(EVENT)) u.searchParams.set('e', EVENT.slug); else u.searchParams.delete('e');
-    ['mock'].forEach((k) => u.searchParams.delete(k));
+    // The link opens the same club, even when it is shared from a club subdomain or after picking it.
+    if (CLUB && CLUB.slug) u.searchParams.set(SEL_KEY, CLUB.slug);
+    ['mock', 'pick'].forEach((k) => u.searchParams.delete(k));
     return u.toString();
   }
   function gameLine(g, id) {
@@ -1118,13 +1119,9 @@ function gameStatus(st, startTime, m) {
   function teamShare(id) {
     const t = DATA.teams.get(id); if (!t) return null;
     const name = [groupName(t), t.short].filter(Boolean).join(' ');
-    const tg = teamGames(id);
-    const live = tg.find((g) => g.status === 'live' && !g.unfinal);
-    const next = live || tg.find((g) => g.status === 'upcoming' && !g.postponed);
-    let text = name + ' on Lions Den';
-    if (live && !live.bye) { const v = view(live, id); text += '\nLive now: ' + (v.su ?? 0) + '–' + (v.sth ?? 0) + ' v ' + v.them.short; }
-    else if (next) text += '\nNext game: ' + gameLine(next, id);
-    return { title: name + ' · Lions Den', text, url: shareUrl('#/team/' + id), name };
+    const live = teamGames(id).find((g) => g.status === 'live' && !g.unfinal);
+    const text = 'Check out ' + name + ' on ' + CFG.shortName + '! ' + (live ? 'They\'re playing right now. Follow the live score, plus results, ladder and player stats.' : 'Follow their results, ladder, player stats and live scores.');
+    return { title: name + ' · ' + CFG.shortName, text, url: shareUrl('#/team/' + id), name };
   }
   function gameShare(gid, id) {
     const g = DATA.games.find((x) => x.id === gid); const t = DATA.teams.get(id); if (!g || !t) return null;
@@ -1132,7 +1129,7 @@ function gameStatus(st, startTime, m) {
     const live = g.status === 'live' && !g.unfinal;
     const v = view(g, id);
     const text = live ? name + ' are playing now: ' + (v.su ?? 0) + '–' + (v.sth ?? 0) + ' v ' + v.them.short : name + ' ' + gameLine(g, id);
-    return { title: name + ' · Lions Den', text, url: shareUrl(live ? '#/game/' + gid : '#/team/' + id), name };
+    return { title: name + ' · ' + CFG.shortName, text, url: shareUrl(live ? '#/game/' + gid : '#/team/' + id), name };
   }
   async function copyText(txt) {
     try { await navigator.clipboard.writeText(txt); return true; } catch (e) { /* fall through */ }
