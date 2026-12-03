@@ -14,6 +14,10 @@ window.HOOPS_CONFIG = {
   // Clubs whose team pages show the team stat tracker button. Empty while it is tested on Lions Den.
   trackerClubs: [],
   timeZone: 'Australia/Adelaide',
+  // Normal game length in minutes, tip-off to final siren. A competition can set its own gameMins.
+  // A game still LIVE on BasketballConnect an hour after that shows as UNFINALISED (yellow dot) and
+  // moves from "Live now" to "Waiting on result" on Game day until BasketballConnect ends it.
+  gameMins: 60,
   liveRefreshMs: 60000,
   // Competitions. The whole competition is loaded once and filtered by club in the browser.
   competitions: [
