@@ -2073,7 +2073,8 @@ function gameStatus(st, startTime, m) {
     root.setProperty('--blue', col ? col.primary : '#2A3342');
     root.setProperty('--navy', col ? col.dark : '#1E2633');
     root.setProperty('--red', col ? (col.accent || '#F28C28') : '#F28C28');
-    if (col && col.ink) root.setProperty('--accent-ink', col.ink); else root.removeProperty('--accent-ink');
+    // Text on accent buttons: the club's own ink colour, else dark on a light accent (Panthers gold) and white on a dark one.
+    if (col && col.ink) root.setProperty('--accent-ink', col.ink); else if (col && col.accent) root.setProperty('--accent-ink', inkFor(col.accent)); else root.removeProperty('--accent-ink');
     const meta = document.querySelector('meta[name="theme-color"]'); if (meta) meta.content = col ? col.primary : '#1E2633';
     renderHeader();
     renderSponsorFrame();

@@ -157,6 +157,9 @@ a.row:hover { background: #F8FAFD; color: inherit; }
 .hero-stat span { font-size: 12px; color: var(--head-sub); }
 .hero-stat b { font-family: var(--display); font-weight: 800; font-size: 26px; line-height: 1; white-space: nowrap; }
 /* Small phones: smaller numbers so scores like 220–195 stay inside their tile */
+/* Long club names (PANTHERS) stay inside the card on small phones */
+.team-hero h1 { overflow-wrap: anywhere; }
+@media (max-width: 400px) { .team-hero h1 { font-size: 32px; } }
 @media (max-width: 400px) { .hero-stats { gap: 6px; } .hero-stat { padding: 9px 10px; } .hero-stat b { font-size: 23px; } }
 @media (max-width: 340px) { .hero-stat b { font-size: 20px; } }
 .team-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
