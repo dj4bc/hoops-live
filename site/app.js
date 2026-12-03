@@ -585,7 +585,8 @@ function gameStatus(st, startTime, m) {
 
     html += '<section><h2 class="section-title">Player stats · season</h2><div class="card stats-card" data-team-stats="' + id + '"><div class="loading small"><span class="spinner" aria-hidden="true"></span> Loading player stats…</div></div></section>';
 
-    const later = upcoming.filter((g) => g !== next);
+    // Fixtures lists every game still to play, the next one included, in date order.
+    const later = upcoming;
     if (later.length) html += '<section><h2 class="section-title">Fixtures</h2><div class="card">' + later.map((g) => gameRow(g, { teamId: id, link: false, showRound: true, showDate: true, showDivision: false })).join('') + '</div></section>';
     html += '<section data-finals="' + id + '" hidden></section>';
     return html + '</div></div>';
