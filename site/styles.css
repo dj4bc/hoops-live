@@ -141,10 +141,24 @@ a.row:hover { background: #F8FAFD; color: inherit; }
 .team-hero .div { font-size: 13px; color: var(--head-sub); }
 .star { margin-left: auto; white-space: nowrap; height: 44px; padding: 0 14px; border-radius: 10px; border: 1px solid #5874AE; background: transparent; color: #fff; font-weight: 600; font-size: 13px; display: flex; align-items: center; gap: 6px; cursor: pointer; }
 .star[aria-pressed="true"] { background: #fff; color: var(--blue); border-color: #fff; }
+.hero-btns { margin-left: auto; display: flex; flex-direction: column; gap: 8px; flex: none; }
+.team-hero-top:has(.hero-btns) { flex-wrap: nowrap; }
+.team-hero-top:has(.hero-btns) .team-hero-name { flex: 1; min-width: 0; }
+.hero-btns .star { margin-left: 0; justify-content: center; }
+.hero-btns > * { width: 100%; box-sizing: border-box; }
+/* Small phones: the buttons move under the team name, side by side (they wrap to two rows on the narrowest) */
+@media (max-width: 480px) {
+  .team-hero-top:has(.hero-btns) { flex-wrap: wrap; }
+  .hero-btns { flex: 1 1 100%; flex-direction: row; flex-wrap: wrap; margin-left: 0; }
+  .hero-btns > * { flex: 1 1 auto; width: auto; }
+}
 .hero-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
 .hero-stat { background: var(--navy); border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 2px; }
 .hero-stat span { font-size: 12px; color: var(--head-sub); }
 .hero-stat b { font-family: var(--display); font-weight: 800; font-size: 26px; line-height: 1; white-space: nowrap; }
+/* Small phones: smaller numbers so scores like 220–195 stay inside their tile */
+@media (max-width: 400px) { .hero-stats { gap: 6px; } .hero-stat { padding: 9px 10px; } .hero-stat b { font-size: 23px; } }
+@media (max-width: 340px) { .hero-stat b { font-size: 20px; } }
 .team-layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 20px; }
 .next-card { background: var(--card); border: 2px solid var(--red); border-radius: 14px; padding: 16px; display: flex; flex-direction: column; gap: 10px; }
 .next-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
