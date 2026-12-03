@@ -544,7 +544,7 @@ function gameStatus(st, startTime, m) {
     const mine = isMyTeam(id);
 
     let html = '<p style="margin:0"><a class="back-btn" href="#/teams"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>All teams</a></p><div class="team-layout"><div style="display:flex;flex-direction:column;gap:20px">' +
-      '<section class="team-hero"><div class="team-hero-top">' + clubBadge(t.clubObj || CLUB, 64) + '<div class="team-hero-name"><div class="age">' + esc(groupName(t)) + '</div><h1>' + esc(t.short) + '</h1><div class="div">' + esc(div) + '</div></div>' +
+      '<section class="team-hero">' + shareIconBtn('data-share-team="' + id + '"', 'Share ' + groupName(t) + ' ' + t.short) + '<div class="team-hero-top">' + clubBadge(t.clubObj || CLUB, 64) + '<div class="team-hero-name"><div class="age">' + esc(groupName(t)) + '</div><h1>' + esc(t.short) + '</h1><div class="div">' + esc(div) + '</div></div>' +
       '<div class="hero-btns"><button class="star" type="button" data-star="' + id + '" aria-pressed="' + mine + '">' + starIcon + (mine ? 'My team' : 'Add to my teams') + '</button></div></div>' +
       '<div class="hero-stats"><div class="hero-stat"><span>Record</span><b>' + rec.W + '–' + rec.L + (rec.D ? '–' + rec.D : '') + '</b></div>' +
       '<div class="hero-stat"><span>For / against</span><b>' + rec.pf + '–' + rec.pa + '</b></div>' +
@@ -563,7 +563,7 @@ function gameStatus(st, startTime, m) {
           (off ? '<div class="next-venue"><span>' + (next.offLabel === 'Forfeit' ? 'This game is a forfeit and will not be played.' : 'This game has been ' + esc(next.offLabel.toLowerCase()) + '. A new date will show here once BasketballConnect has it.') + (next.changeNote ? ' ' + esc(next.changeNote) : '') + '</span></div>' :
           '<div class="next-venue">' + pin + '<span>' + (moved ? '<b>Moved to</b> ' : '') + esc(next.venue + ' · ' + next.court) + (moved && next.changeNote ? ' · ' + esc(next.changeNote) : '') + '</span></div>' +
           (live ? '<a class="btn" href="#/game/' + next.id + '">Live box score</a>' : '') +
-          '<a class="btn' + (live ? ' secondary' : '') + '" href="' + mapsUrl(next) + '" target="_blank" rel="noopener">Directions</a>')) +
+          '<div class="next-btns">' + (off ? '' : '<button type="button" class="btn secondary share-game" data-share-game="' + next.id + '" data-team="' + id + '">' + shareIcon() + 'Share game</button>') + '<a class="btn' + (live ? ' secondary' : '') + '" href="' + mapsUrl(next) + '" target="_blank" rel="noopener">Directions</a></div>')) +
         '</div></section>';
     }
     html += '<section data-ladder-wrap><h2 class="section-title">Ladder</h2><div class="card ladder-card" data-ladder="' + id + '"><div class="loading small"><span class="spinner" aria-hidden="true"></span> Loading ladder…</div></div></section>';
@@ -1080,12 +1080,80 @@ function gameStatus(st, startTime, m) {
   // Round bell on each "My team" card: alerts for that team's game start and final score.
   function bellButton(t) {
     if (!PUSH) return '';
-    const name = groupName(t) + ' ' + t.short;
+    const name = [groupName(t), t.short].filter(Boolean).join(' ');
     if (isIOS() && !isStandalone()) return '<button type="button" class="bell" data-install aria-label="' + esc('Game alerts for ' + name + ': add to home screen first') + '">' + BELL(false) + '</button>';
     if (!pushSupported()) return '';
     const on = alertsOn() && bellIds().includes(t.id);
     return '<button type="button" class="bell' + (on ? ' on' : '') + '" data-bell="' + t.id + '" aria-pressed="' + on + '" aria-label="' + esc('Game alerts for ' + name) + '">' + BELL(on) + '</button>';
   }
+  // Share: icon matches the device (Apple square-arrow, Android three dots, link icon on computers).
+  // Phones open their own share sheet; computers (or no share sheet) copy the link.
+  const SHARE_OS = (() => {
+    const ua = navigator.userAgent || '';
+    if (/iPhone|iPad|iPod/.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1)) return 'ios';
+    if (/Android/.test(ua)) return 'android';
+    return 'desktop';
+  })();
+  const canShareSheet = () => SHARE_OS !== 'desktop' && typeof navigator.share === 'function';
+  function shareIcon(size) {
+    const w = size || 17, a = '<svg width="' + w + '" height="' + w + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
+    if (!canShareSheet()) return a + '<path d="M10 14a5 5 0 0 0 7.1 0l3-3a5 5 0 0 0-7.1-7.1l-1.2 1.2"/><path d="M14 10a5 5 0 0 0-7.1 0l-3 3a5 5 0 0 0 7.1 7.1l1.2-1.2"/></svg>';
+    if (SHARE_OS === 'android') return a + '<circle cx="18" cy="5" r="2.6"/><circle cx="6" cy="12" r="2.6"/><circle cx="18" cy="19" r="2.6"/><path d="M8.3 10.8l7.4-4.3M8.3 13.2l7.4 4.3"/></svg>';
+    return a + '<path d="M12 3v12"/><path d="M7 8l5-5 5 5"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>';
+  }
+  function shareIconBtn(attr, label) {
+    return '<button type="button" class="share-ic" ' + attr + ' aria-label="' + esc(canShareSheet() ? label : 'Copy link: ' + label) + '" title="' + (canShareSheet() ? 'Share' : 'Copy link') + '">' + shareIcon(19) + '</button>';
+  }
+  function shareUrl(hash) {
+    const u = new URL(location.href); u.hash = hash;
+    if (EVENT && !isSeason(EVENT)) u.searchParams.set('e', EVENT.slug); else u.searchParams.delete('e');
+    ['mock'].forEach((k) => u.searchParams.delete(k));
+    return u.toString();
+  }
+  function gameLine(g, id) {
+    const v = view(g, id);
+    if (g.bye) return 'Bye, ' + fDay.format(g.start);
+    return (v.home ? 'v ' : 'away to ') + v.them.short + ', ' + fDay.format(g.start) + ' ' + time(g.start) + (g.venue ? ' at ' + g.venue + (g.court ? ', ' + g.court : '') : '');
+  }
+  function teamShare(id) {
+    const t = DATA.teams.get(id); if (!t) return null;
+    const name = [groupName(t), t.short].filter(Boolean).join(' ');
+    const tg = teamGames(id);
+    const live = tg.find((g) => g.status === 'live' && !g.unfinal);
+    const next = live || tg.find((g) => g.status === 'upcoming' && !g.postponed);
+    let text = name + ' on Lions Den';
+    if (live && !live.bye) { const v = view(live, id); text += '\nLive now: ' + (v.su ?? 0) + '–' + (v.sth ?? 0) + ' v ' + v.them.short; }
+    else if (next) text += '\nNext game: ' + gameLine(next, id);
+    return { title: name + ' · Lions Den', text, url: shareUrl('#/team/' + id), name };
+  }
+  function gameShare(gid, id) {
+    const g = DATA.games.find((x) => x.id === gid); const t = DATA.teams.get(id); if (!g || !t) return null;
+    const name = [groupName(t), t.short].filter(Boolean).join(' ');
+    const live = g.status === 'live' && !g.unfinal;
+    const v = view(g, id);
+    const text = live ? name + ' are playing now: ' + (v.su ?? 0) + '–' + (v.sth ?? 0) + ' v ' + v.them.short : name + ' ' + gameLine(g, id);
+    return { title: name + ' · Lions Den', text, url: shareUrl(live ? '#/game/' + gid : '#/team/' + id), name };
+  }
+  async function copyText(txt) {
+    try { await navigator.clipboard.writeText(txt); return true; } catch (e) { /* fall through */ }
+    try { const ta = document.createElement('textarea'); ta.value = txt; ta.setAttribute('readonly', ''); ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.appendChild(ta); ta.select(); const ok = document.execCommand('copy'); ta.remove(); return ok; } catch (e) { return false; }
+  }
+  async function doShare(d) {
+    if (!d) return;
+    if (canShareSheet()) {
+      try { await navigator.share({ title: d.title, text: d.text, url: d.url }); return; }
+      catch (e) { if (e && e.name === 'AbortError') return; }
+    }
+    const ok = await copyText(d.url);
+    toast(ok ? '<span>✓ Link copied. Paste it anywhere to share ' + esc(d.name) + '.</span>' : '<span>Copy this link: ' + esc(d.url) + '</span>');
+  }
+  document.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-share-team], [data-share-game]');
+    if (!b) return;
+    e.preventDefault();
+    if (b.hasAttribute('data-share-team')) doShare(teamShare(parseInt(b.getAttribute('data-share-team'), 10)));
+    else doShare(gameShare(parseInt(b.getAttribute('data-share-game'), 10), parseInt(b.getAttribute('data-team'), 10)));
+  });
   function toast(html) {
     const old = document.querySelector('.toast'); if (old) old.remove();
     document.body.insertAdjacentHTML('beforeend', '<div class="toast" role="status">' + html + '</div>');

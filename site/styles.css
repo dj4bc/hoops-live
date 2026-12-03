@@ -132,7 +132,7 @@ a.row:hover { background: #F8FAFD; color: inherit; }
 .columns { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 14px 18px; align-items: start; }
 
 /* Team page */
-.team-hero { background: var(--blue); color: #fff; border-radius: 16px; padding: 18px; display: flex; flex-direction: column; gap: 16px; }
+.team-hero { position: relative; background: var(--blue); color: #fff; border-radius: 16px; padding: 18px; display: flex; flex-direction: column; gap: 16px; }
 .team-hero-top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 14px; }
 .team-hero-name { flex: 1 1 170px; min-width: 0; }
 .team-hero img { width: 60px; height: 69px; }
@@ -635,3 +635,26 @@ span.sp-logo, span.sp-cta { cursor: default; }
 .uf-note { font-size: 13px; font-weight: 600; color: #FFD45C; }
 .badge.UF { background: #F4B400; color: #1A1A1A; font-size: 10px; }
 .tag.uf { background: #F4B400; color: #1A1A1A; }
+
+/* Share: round icon in the team card corner, and Share game on the next-game card */
+.share-ic { position: absolute; top: 12px; right: 12px; width: 40px; height: 40px; border-radius: 50%; border: 0; background: rgba(255,255,255,.14); color: #fff; display: grid; place-items: center; cursor: pointer; padding: 0; }
+.share-ic:hover { background: rgba(255,255,255,.24); }
+.share-ic:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.team-hero-top { padding-right: 46px; }
+@media (max-width: 480px) {
+  .team-hero-top { padding-right: 0; }
+  .team-hero-name { padding-right: 44px; }
+}
+.next-btns { display: flex; gap: 8px; }
+.next-btns > * { flex: 1 1 0; min-width: 0; }
+.share-game { gap: 6px; border: 0; cursor: pointer; font-family: inherit; white-space: nowrap; padding: 0 10px; }
+/* The team card stacks like a small phone whenever the card itself is narrow (e.g. the two-column desktop layout) */
+.team-hero { container-type: inline-size; }
+@container (max-width: 470px) {
+  .team-hero-top:has(.hero-btns) { flex-wrap: wrap; }
+  .hero-btns { flex: 1 1 100%; flex-direction: row; flex-wrap: wrap; margin-left: 0; }
+  .hero-btns > * { flex: 1 1 auto; width: auto; }
+  .team-hero-top { padding-right: 0; }
+  .team-hero-name { padding-right: 44px; }
+}
+
