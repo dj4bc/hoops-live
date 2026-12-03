@@ -22,6 +22,12 @@ window.HOOPS_CONFIG = {
       sourceUrl: 'https://registration.basketballconnect.com/livescoreSeasonFixture?organisationKey=c5f5cbe6-a575-4514-a3a6-f37128456e37&yearId=9&competitionUniqueKey=0a2ff4f2-c35d-41ed-8495-9473080b64c6&divisionId=All'
     }
   ],
+  // Game changes shown on Game day until each game's start time. BasketballConnect already
+  // flags postponed games, so those show by themselves; venue moves and late forfeits are not
+  // flagged, so list them here. id = the BasketballConnect match id.
+  // type: 'moved', 'postponed', 'cancelled' or 'forfeit'. note (optional) is shown next to it.
+  // Old entries can stay: they stop showing once the game starts.
+  gameChanges: [],
   // Clubs. `match` is a regular expression for the club's team names in BasketballConnect.
   // Only clubs with `plus: true` get their logo, colours, sponsors, live fouls and alerts.
   clubs: [
