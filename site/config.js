@@ -11,6 +11,8 @@ window.HOOPS_CONFIG = {
   // Live fouls (Linode scraper) and game alerts. Only used for clubs with Plus.
   foulsBase: 'https://fouls.adamforb.es',
   pushBase: 'https://fouls.adamforb.es/push',
+  // Welcome card for first-time visitors (top of Game day). title defaults to "Welcome to <club>".
+  welcome: { intro: 'Every game, score and venue for your club in one place.' },
   // Clubs whose team pages show the team stat tracker button. Empty while it is tested on Lions Den.
   trackerClubs: [],
   timeZone: 'Australia/Adelaide',
