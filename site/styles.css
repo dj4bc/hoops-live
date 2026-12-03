@@ -666,11 +666,12 @@ span.sp-logo, span.sp-cta { cursor: default; }
 .wel-intro { margin: -6px 0 0; font-size: 14px; color: var(--muted); padding-right: 30px; }
 .wel-x { position: absolute; top: 10px; right: 10px; width: 36px; height: 36px; border: 0; border-radius: 50%; background: var(--tint); color: var(--muted); font-size: 16px; cursor: pointer; }
 .wel-tips { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 9px; }
-.wel-tips li { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; line-height: 1.35; }
-.wel-tips li svg { vertical-align: -3px; width: 16px; height: 16px; }
-.wel-ico { flex: 0 0 auto; width: 30px; height: 30px; border-radius: 8px; background: var(--tint); color: var(--red); display: grid; place-items: center; margin-top: -4px; }
+.wel-tips li { display: flex; gap: 10px; align-items: center; min-height: 30px; font-size: 14px; line-height: 1.35; }
+.wel-tips li span svg { vertical-align: -3px; width: 16px; height: 16px; }
+.wel-ico { flex: 0 0 auto; width: 30px; height: 30px; border-radius: 8px; background: var(--tint); color: var(--red); display: grid; place-items: center; }
 .wel-tips li .wel-ico svg { width: 16px; height: 16px; }
-.wel-a2hs { background: var(--blue); color: #fff; border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; font-size: 14px; }
+.wel-a2hs { background: var(--blue); color: #fff; border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; font-size: 14px; line-height: 1.4; }
+.wel-a2hs b { display: block; margin-bottom: 2px; }
 .wel-a2hs-go { height: 44px; border: 0; border-radius: 10px; background: var(--red); color: var(--accent-ink, #fff); font-weight: 700; font-size: 15px; display: flex; align-items: center; justify-content: center; gap: 8px; cursor: pointer; }
 .wel-btns { display: flex; gap: 8px; }
 .wel-go, .wel-ok { flex: 1; height: 44px; border-radius: 10px; font-weight: 700; font-size: 15px; display: flex; align-items: center; justify-content: center; cursor: pointer; text-decoration: none; }

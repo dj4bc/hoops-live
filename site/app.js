@@ -1637,15 +1637,15 @@ function gameStatus(st, startTime, m) {
   // Shown at the top of Game day for people who have never used the site on this phone. Gone for good
   // after Got it / ✕ / Find my team, and after WELCOME_VISITS visits if they just ignore it. Never shown
   // to anyone with My teams or alerts saved, anyone who used the site before it existed (any other
-  // hoops.* key on the phone apart from the picked club), or from the home screen icon. Text comes from
-  // CFG.welcome; the title defaults to "Welcome to <club>".
+  // hoops.* key on the phone apart from the picked club). In the home screen app the Add to home step is
+  // left out. Text comes from CFG.welcome; the title defaults to "Welcome to <club>".
   const STORE_WELCOME = 'hoops.welcome';
   const WELCOME_VISITS = 2;
   const WELCOME_RETURNING = (() => { try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i); if (k && k.indexOf('hoops.') === 0 && k !== STORE_WELCOME && k !== STORE_CLUB) return true; } } catch (e) { /* ignore */ } return false; })();
   const welcomeSeen = (() => { const v = store.get(STORE_WELCOME); if (v === 'done' || WELCOME_RETURNING) return 'done'; const n = (parseInt(v || '0', 10) || 0) + 1; store.set(STORE_WELCOME, n > WELCOME_VISITS ? 'done' : String(n)); return n > WELCOME_VISITS ? 'done' : n; })();
   let welcomeOn = false;
   function welcomeWanted() {
-    return welcomeSeen !== 'done' && store.get(STORE_WELCOME) !== 'done' && !isStandalone() && !myTeamIds().length && !bellIds().length;
+    return welcomeSeen !== 'done' && store.get(STORE_WELCOME) !== 'done' && !myTeamIds().length && !bellIds().length;
   }
   function welcomeCard() {
     welcomeOn = welcomeWanted();
@@ -1657,7 +1657,7 @@ function gameStatus(st, startTime, m) {
     const SWAP = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 8h14l-4-4M20 16H6l4 4"></path></svg>';
     const PHONE = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"></rect><path d="M11 18h2"></path></svg>';
     const tip = (ico, html) => '<li><span class="wel-ico" aria-hidden="true">' + ico + '</span><span>' + html + '</span></li>';
-    const canInstall = !!installPrompt || isIOS() || isAndroid();
+    const canInstall = !isStandalone() && (!!installPrompt || isIOS() || isAndroid());
     const tips = [
       tip(SEARCH, '<b>Find your team</b> on the Teams tab'),
       tip(STAR, '<b>Add to my teams</b> and its games show first here'),
@@ -1665,14 +1665,14 @@ function gameStatus(st, startTime, m) {
       tip(SWAP, '<b>⇄ Club</b> at the top switches to another club or all games')
     ].join('');
     const install = canInstall
-      ? '<div class="wel-a2hs"><span>' + (inAppName() ? 'Open it in ' + browserName() + ', then add it to your home screen like an app.' : 'Add it to your home screen and open it like an app.') + '</span>' +
+      ? '<div class="wel-a2hs"><span><b>Start here: add it to your home screen.</b> ' + (inAppName() ? 'Open it in ' + browserName() + ' first, then add it. ' : '') + 'Then save your teams in the app so they stay saved.</span>' +
         '<button type="button" class="wel-a2hs-go" data-install>' + (inAppName() ? COMPASS + 'Open in ' + browserName() : PHONE + 'Add to home screen') + '</button></div>'
       : '';
     return '<section class="welcome" aria-label="Welcome">' +
       '<button type="button" class="wel-x" data-welcome-done aria-label="Close welcome">✕</button>' +
       '<h2>' + esc(W.title || 'Welcome to ' + siteName()) + '</h2>' +
       '<p class="wel-intro">' + esc(W.intro || 'Every game, score and venue in one place.') + '</p>' +
-      '<ul class="wel-tips">' + tips + '</ul>' + install +
+      install + '<ul class="wel-tips">' + tips + '</ul>' +
       '<div class="wel-btns"><a class="wel-go" href="#/teams" data-welcome-done>Find my team</a><button type="button" class="wel-ok" data-welcome-done>Got it</button></div></section>';
   }
   document.addEventListener('click', (e) => {
