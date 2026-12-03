@@ -38,7 +38,7 @@ window.HOOPS_CONFIG = {
   // Only clubs with `plus: true` get their logo, colours, sponsors, live fouls and alerts.
   clubs: [
     { slug: 'angaston', name: 'Angaston Panthers', short: 'Panthers', match: '^Panthers\\b', plus: true,
-      logo: 'clubs/angaston.png', colours: { primary: '#14309A', dark: '#071648', accent: '#F2C14E' } },
+      logo: 'clubs/angaston.png', colours: { primary: '#14309A', dark: '#071648', accent: '#2F6BFF' } },
     { slug: 'echoes', name: 'Echoes', short: 'Echoes', match: '^Echoes\\b',
       colours: { primary: '#121A5A', dark: '#0B1140', accent: '#28C4F4' } },
     { slug: 'tbc', name: 'TBC', short: 'TBC', match: '^TBC\\b',

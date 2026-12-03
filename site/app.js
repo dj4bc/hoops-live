@@ -151,6 +151,8 @@ function gameStatus(st, startTime, m) {
       clubObj: club,
       short,
       logo: club && club.plus && club.logo ? club.logo : (/^https:\/\//.test(t.logoUrl || '') ? t.logoUrl : ''),
+      // Club logos from the portal are made for the dark header (the Panthers one is white), so they sit on the club's dark colour.
+      logoBg: club && club.plus && club.logo ? ((club.colours && club.colours.dark) || '#1E2633') : '',
       lions, ours: lions
     };
   }
@@ -160,7 +162,7 @@ function gameStatus(st, startTime, m) {
     size = size || 28;
     const box = 'width:' + size + 'px;height:' + size + 'px';
     if (!t || !t.logo) return '<span class="logo blank" style="' + box + '" aria-hidden="true"></span>';
-    return '<img class="logo" src="' + esc(t.logo) + '" alt="" width="' + size + '" height="' + size + '" style="' + box + '" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement(\'span\'),{className:\'logo blank\',style:\'' + box + '\'}))">';
+    return '<img class="logo' + (t.logoBg ? ' on-dark' : '') + '" src="' + esc(t.logo) + '" alt="" width="' + size + '" height="' + size + '" style="' + box + (t.logoBg ? ';background:' + esc(t.logoBg) : '') + '" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement(\'span\'),{className:\'logo blank\',style:\'' + box + '\'}))">';
   }
 
   // A club's badge: its own logo (portal or config), else the logo its teams use in BasketballConnect, else initials.
