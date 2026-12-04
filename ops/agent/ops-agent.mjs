@@ -1,10 +1,14 @@
 #!/usr/bin/env node
-// Hoops Ops agent for the Linode. Runs once a minute (systemd timer), reads the server's health
-// and the foul scraper's output, and sends it to the ops dashboard Worker.
+// Hoops Ops agent for the Linode and the homelab dev VM. Runs once a minute (systemd timer), reads
+// the server's health and the foul scraper's output, and sends it to the ops dashboard Worker.
+// The Worker tells the two servers apart by their token.
 // Read-only: it changes nothing on the server. No npm packages needed (Node 20).
 //
 // Env (from /etc/ops-agent.env): OPS_URL (https://ops.adamforb.es/api/heartbeat), OPS_TOKEN.
-// Optional: FOULS_DIR (/var/www/fouls), STATE_DIR (/var/lib/ops-agent), DRY_RUN=1 (print, don't send).
+// Optional: FOULS_DIR (/var/www/fouls), STATE_DIR (/var/lib/ops-agent), DRY_RUN=1 (print, don't send),
+//   AGENT_SERVICES (comma list of systemd units), AGENT_CERTS (comma list of hosts whose certificate
+//   to check, empty for none), PUSH_UNIT (push-alerts, empty when the server has no push alerts).
+// Homelab: AGENT_SERVICES=foul-scraper.service,caddy.service,cloudflared.service AGENT_CERTS= PUSH_UNIT=
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -13,8 +17,12 @@ import { execFileSync, spawnSync } from 'node:child_process';
 
 const FOULS_DIR = process.env.FOULS_DIR || '/var/www/fouls';
 const STATE_DIR = process.env.STATE_DIR || '/var/lib/ops-agent';
-const SERVICES = ['foul-scraper.service', 'push-alerts.service', 'caddy.service', 'foul-discover.timer'];
-const CERT_HOSTS = ['fouls.adamforb.es', 'lions.adamforb.es', 'settlers.adamforb.es', 'hoops.adamforb.es', 'portal.adamforb.es', 'ops.adamforb.es'];
+const list = (name, fallback) => (name in process.env ? process.env[name] : fallback).split(',').map((x) => x.trim()).filter(Boolean);
+const SERVICES = list('AGENT_SERVICES', 'foul-scraper.service,push-alerts.service,caddy.service,foul-discover.timer');
+// Only certificates this server serves itself: lions/settlers/hoops/portal/ops use Cloudflare's own,
+// which Cloudflare renews.
+const CERT_HOSTS = list('AGENT_CERTS', 'fouls.adamforb.es');
+const PUSH_UNIT = 'PUSH_UNIT' in process.env ? process.env.PUSH_UNIT.trim() : 'push-alerts';
 const LIVE_MAX_AGE = 4 * 3600 * 1000; // same 4-hour rule as the scraper
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -136,7 +144,7 @@ function journal(unit, since) {
 // Scraper and push-alerts log "[info] ..." to stdout and "[error] ..." to stderr.
 function logs() {
   const scr = journal('foul-scraper', '-10min');
-  const push = journal('push-alerts', '-10min');
+  const push = PUSH_UNIT ? journal(PUSH_UNIT, '-10min') : [];
   const isErr = (l) => /\[error\]/i.test(l);
   const errs = scr.concat(push).filter(isErr);
   let lastLoop = null, liveOfOurs = null, staleIgnored = [];
@@ -164,7 +172,8 @@ function logs() {
 
 // Push alerts: today's start/final notifications ("...: sent 3/3") and subscriber count ("total=N").
 function pushStats() {
-  const today = journal('push-alerts', 'today');
+  if (!PUSH_UNIT) return null;
+  const today = journal(PUSH_UNIT, 'today');
   let sent = 0, tried = 0, notices = 0;
   for (const l of today) {
     const m = l.match(/sent (\d+)\/(\d+)/);
@@ -178,7 +187,7 @@ function pushStats() {
     return null;
   })();
   let subscribers = readState('subscribers.json', null);
-  const last = run('journalctl', ['-u', 'push-alerts', '--grep', 'total=', '-n', '1', '-o', 'cat', '--no-pager', '-q']).match(/total=(\d+)/);
+  const last = run('journalctl', ['-u', PUSH_UNIT, '--grep', 'total=', '-n', '1', '-o', 'cat', '--no-pager', '-q']).match(/total=(\d+)/);
   if (last) { subscribers = Number(last[1]); writeState('subscribers.json', subscribers); }
   return { notices, sent, tried, failed: tried - sent, subscribers, quiet };
 }
