@@ -129,7 +129,7 @@ button{font:inherit;font-weight:600;border:1px solid var(--line);background:var(
     h += '<div class="hero ' + cls + '"><h2><span class="dot ' + (cls === 'ok' ? '' : cls) + '"></span>' +
       (cls === 'ok' ? 'All good' : probs.length === 1 ? '1 thing needs a look' : probs.length + ' things need a look') + '</h2>';
     if (probs.length) h += '<ul>' + probs.map(function (p) { return '<li><b>' + esc(p.title) + '</b>' + esc(p.detail) + '</li>'; }).join('') + '</ul>';
-    else h += '<ul><li>Linode, scraper, BasketballConnect and all sites are working.</li></ul>';
+    else h += '<ul><li>Linode, homelab, scrapers, BasketballConnect and all sites are working.</li></ul>';
     h += '</div>';
     if (failMsg) h += '<div class="err">' + esc(failMsg) + ' Showing data from ' + esc(ago(lastOk)) + '.</div>';
 
@@ -187,15 +187,40 @@ button{font:inherit;font-weight:600;border:1px solid var(--line);background:var(
     if (a && a.logs && a.logs.recent && a.logs.recent.length) {
       h += '<div class="sec">Latest errors</div><div class="list">' + a.logs.recent.map(function (l) { return '<div class="ev"><span>' + esc(l) + '</span></div>'; }).join('') + '</div>';
     }
+    // Homelab (dev VM: dev scraper, Caddy, Cloudflare Tunnel to devfouls.adamforb.es)
+    var hl = data.homelab, hd = hl && hl.data, hfresh = hl && hl.ageSec <= data.limits.agentSilentSec;
+    h += '<div class="sec">Homelab · dev scraper' + (data.urgent ? ' · carnival days, loud alerts' : '') + '</div><div class="list">';
+    if (!hl) h += '<div class="empty">' + (data.homelabSetUp ? 'Waiting for the homelab agent.' : 'Not set up yet (AGENT_TOKEN_HOMELAB).') + '</div>';
+    else {
+      h += li(hfresh ? '' : (levelOf('homelab:agent_silent') || 'warn'), 'Report', hd.host + ' · up ' + dur(hd.uptimeSec), ago(hl.ts));
+      if (hfresh) {
+        h += li(lvl(hd.cpu, 80, 95), 'CPU', 'load ' + hd.load[0].toFixed(2) + ' · ' + hd.cores + ' cores', hd.cpu + '%');
+        h += li(levelOf('homelab:mem') || levelOf('homelab:chromium'), 'RAM', mb(hd.mem.used) + ' / ' + mb(hd.mem.total) + ' · Chromium ' + hd.chromiumMb + ' MB', hd.mem.pct + '%');
+        h += li(levelOf('homelab:disk'), 'Disk', gb(hd.disk.used) + ' / ' + gb(hd.disk.total), hd.disk.pct + '%');
+        var hlive = (hd.games || []).filter(function (g) { return g.live; }).length;
+        h += li('', 'Games followed', 'last 12 h', hlive + ' live · ' + (hd.games || []).length + ' total');
+        (hd.services || []).forEach(function (s) {
+          var sub = s.unit === 'foul-scraper.service' && hd.logs ? (hd.logs.scraperLastLoop ? 'last loop ' + ago(hd.logs.scraperLastLoop) : 'no loop logged in 10 min') + (hd.logs.errors10m ? ' · ' + hd.logs.errors10m + ' errors' : '') : (s.memMb != null ? s.memMb + ' MB' : '');
+          h += li(s.active === 'active' ? (levelOf('homelab:svc_flap:' + s.unit) || '') : (levelOf('homelab:svc:' + s.unit) || 'warn'), s.unit.replace('.service', ''), sub, (s.since ? 'up ' + dur((Date.now() - s.since) / 1000) : '') + ' · ' + s.restarts + ' restarts');
+        });
+      }
+    }
+    h += '</div>';
+    if (data.homelabSeries && data.homelabSeries.length) {
+      h += '<div class="chart"><svg viewBox="0 0 600 100" preserveAspectRatio="none">' +
+        spark(data.homelabSeries, 1, 100, '#163A80') + spark(data.homelabSeries, 2, 100, '#BE1823') + '</svg>' +
+        '<div class="legend"><span><span class="dot" style="background:#163A80"></span> CPU</span><span><span class="dot" style="background:#BE1823"></span> RAM</span><span>last 3 h</span></div></div>';
+    }
     h += '</div><div>';
     // Websites
     h += '<div class="sec">Websites</div><div class="list">';
     var certs = {}; ((a && a.certs) || []).forEach(function (c) { certs[c.host] = c; });
     sites.forEach(function (k) {
       var c = data.checks[k], name = k.slice(5);
-      var host = { 'Lions Live': 'lions.adamforb.es', 'Settlers Live': 'settlers.adamforb.es', 'Hoops Live': 'hoops.adamforb.es', 'Hoops portal': 'portal.adamforb.es', 'Live fouls feed': 'fouls.adamforb.es' }[name];
+      var meta = (data.sites || {})[name] || {}, host = meta.host || '';
+      var tier = meta.tier === 'dev' ? ' · dev' : meta.tier === 'carnival' ? ' · homelab' : '';
       var cert = certs[host], days = cert && cert.validTo ? Math.floor((Date.parse(cert.validTo) - Date.now()) / 86400000) : null;
-      h += li(c.unknown ? 'idle' : c.ok ? (levelOf('cert:' + host) || '') : 'bad', name, host + (days != null ? ' · cert ' + days + ' days' : ''), c.unknown ? "can't check from Cloudflare" : c.ok ? c.ms + ' ms' : (c.error || 'HTTP ' + c.status));
+      h += li(c.unknown ? 'idle' : c.ok ? (levelOf('cert:' + host) || '') : (levelOf('site_down:' + name) || 'warn'), name, host + tier + (days != null ? ' · cert ' + days + ' days' : ''), c.unknown ? "can't check from Cloudflare" : c.ok ? c.ms + ' ms' : (c.error || 'HTTP ' + c.status));
     });
     var bs = data.checks.bc_site;
     if (bs) h += li(bs.ok ? '' : 'bad', 'BasketballConnect website', 'match pages the scraper reads', bs.ok ? bs.ms + ' ms' : (bs.error || 'HTTP ' + bs.status));

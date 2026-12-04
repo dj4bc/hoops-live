@@ -25,8 +25,11 @@ database_id = "3b4d8548-f30c-4c25-bd95-42c544afa414"
 
 [vars]
 DASHBOARD_URL = "https://ops.adamforb.es"
+# Adelaide dates when homelab and carnival-site problems alert loudly (default in src/rules.js):
+# URGENT_DAYS = "2026-12-09..2026-12-14"
 # Secrets (npx wrangler secret put <NAME>), kept out of this file so a deploy never wipes them:
 #   AGENT_TOKEN         shared with the Linode agent (/etc/ops-agent.env)
+#   AGENT_TOKEN_HOMELAB shared with the homelab dev VM agent (optional; homelab card shows "not set up" without it)
 #   NTFY_TOPIC          ntfy.sh topic for alerts to your phone (treat it like a password)
 #   ACCESS_TEAM_DOMAIN  e.g. yourteam.cloudflareaccess.com
 #   ACCESS_AUD          the Access application's "Application Audience (AUD) Tag"

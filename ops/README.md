@@ -7,6 +7,7 @@ It runs on Cloudflare, not the Linode, so it stays up and keeps alerting when th
 |---|---|---|
 | Worker + D1 (`src/`, `public/`) | Cloudflare, `hoops-ops` | Dashboard page, stores readings 30 days, checks BasketballConnect and the sites every minute, sends alerts |
 | Agent (`agent/`) | Linode, `ops-agent.timer` | Every minute sends CPU, RAM, disk, services, scraper games, push stats, certificates. Read-only |
+| Same agent | Homelab dev VM, `ops-agent.timer` | Dev scraper, Caddy, Cloudflare Tunnel, CPU, RAM, disk. Own token (`AGENT_TOKEN_HOMELAB`) |
 
 Nothing in the scraper, push-alerts or Caddy is changed: the agent reads the fouls files in
 `/var/www/fouls`, the services' journal and systemd status.
@@ -32,9 +33,30 @@ Setup, once:
 2. `npx wrangler secret put CF_ACCOUNT_ID` (the account ID shown on the Workers overview page).
 3. `npx wrangler d1 execute hoops-ops --remote --file=migrate-2026-11-29-site-daily.sql`, then deploy.
 
+## Sites checked from Cloudflare
+Listed in `SITES` in `src/rules.js`: the live sites, their `config.js` (the Linode scraper and push
+alerts read it since the 4 Dec 2026 move to Cloudflare Pages, so it must load and contain `foulsBase`),
+Hoops, Panthers, the portal, the fouls feed, the two dev sites, the carnival site and the dev fouls
+feed through the Cloudflare Tunnel (any answer under 500 counts as up, so a 530/502 means the tunnel
+or Caddy is down). Live sites are checked every minute, the rest every 5 minutes (carnival ones every
+minute on carnival days) to keep D1 writes low.
+
+## Homelab
+The dev VM runs the same agent with its own token. Its problems show as "Homelab: ..." and go to the
+phone **without sound**, except on the dates in `URGENT_DAYS` (default 9-14 Dec 2026, the Christmas
+Carnival, whose public site reads the dev scraper), when they alert like the Linode. "Fouls not
+updating" is not checked there, because carnival games are only scraped while someone watches them.
+Nothing is said about the homelab until its agent has reported once.
+
+Set up, once:
+1. `openssl rand -hex 32 | tee /dev/stderr | npx wrangler secret put AGENT_TOKEN_HOMELAB`, then deploy.
+2. On the VM as root, from a copy of `agent/` (check `OUT_DIR` in the scraper's unit and the tunnel's unit name first):
+   `OPS_TOKEN=<that value> FOULS_DIR=<OUT_DIR> AGENT_SERVICES=foul-scraper.service,caddy.service,cloudflared.service AGENT_CERTS= PUSH_UNIT= sh install.sh`
+   The agent's unit has `ProtectHome=yes`: if `OUT_DIR` is under /home, set `ProtectHome=read-only` in its unit or games show as 0.
+
 ## What raises an alert
-Linode silent 3 min · BasketballConnect down (2 checks) or slower than 2 s (3 checks) ·
-BC data missing a field the sites use (checked every 15 min) · a site down (2 checks) ·
+Linode silent 3 min · homelab silent 3 min (quiet) · BasketballConnect down (2 checks) or slower than 2 s (3 checks) ·
+BC data missing a field the sites use (checked every 15 min) · a site down (2 checks; dev sites quiet) ·
 a live game's fouls not updated for 3 min · a service not running or restarting · scraper quiet
 10 min · disk 85% · memory 92% · Chromium over 700 MB · certificate under 14 days · reboot needed.
 Each alert is sent once when it starts and once when it clears (ntfy app). Rules: `src/rules.js`.

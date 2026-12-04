@@ -1,11 +1,12 @@
 // Ops dashboard Worker (ops.adamforb.es).
-// - POST /api/heartbeat: the Linode agent sends its readings every minute (bearer AGENT_TOKEN).
+// - POST /api/heartbeat: the agents send their readings every minute: the Linode with AGENT_TOKEN,
+//   the homelab dev VM with AGENT_TOKEN_HOMELAB. The token decides which server it is.
 // - Cron every minute: checks BasketballConnect and the sites from outside, works out problems,
 //   and sends an alert (ntfy) when a problem starts and when it clears.
 // - GET /api/traffic: site visits from Cloudflare Web Analytics (see traffic.js).
 // - GET /api/status and the page: only for people signed in through Cloudflare Access.
 
-import { evaluate, overall, missingFields, MATCH_FIELDS, ROUND_FIELDS, LIMITS } from './rules.js';
+import { evaluate, overall, missingFields, MATCH_FIELDS, ROUND_FIELDS, LIMITS, SITES, isUrgent, checkEvery } from './rules.js';
 import { traffic, syncDaily, local } from './traffic.js';
 
 const BC_API = 'https://api-basketball.squadi.com';
@@ -14,13 +15,7 @@ const BC_PING = BC_API + '/livescores/division?competitionKey=8cf25d3b-1b2d-41c0
 // Schema check every 15 minutes on a finished tournament (Barossa Valley 2026, comp 3023): small and unchanging.
 const BC_SCHEMA = BC_API + '/livescores/round/matches?competitionId=3023&divisionId=&teamIds=&ignoreStatuses=[1]';
 const BC_SITE = 'https://registration.basketballconnect.com/';
-const SITES = {
-  'Lions Live': 'https://lions.adamforb.es/',
-  'Settlers Live': 'https://settlers.adamforb.es/',
-  'Hoops Live': 'https://hoops.adamforb.es/',
-  'Hoops portal': 'https://portal.adamforb.es/api/public/clubs',
-  'Live fouls feed': 'https://fouls.adamforb.es/events/settlers.json',
-};
+// The sites and feeds checked every minute (or every few minutes) are listed in rules.js (SITES).
 const KEEP_DAYS = 30;
 const MAX_BODY = 256 * 1024;
 
@@ -58,18 +53,26 @@ function json(data, status = 200) {
 
 // ---------- Linode agent ----------
 
+// Which server sent the heartbeat, from its token. The Linode keeps the original 'agent' keys.
+const AGENTS = [
+  { host: 'linode', secret: 'AGENT_TOKEN', key: 'agent' },
+  { host: 'homelab', secret: 'AGENT_TOKEN_HOMELAB', key: 'agent:homelab' },
+];
+
 async function heartbeat(req, env) {
   if (req.method !== 'POST') return new Response('POST only', { status: 405 });
   const auth = req.headers.get('Authorization') || '';
-  if (!env.AGENT_TOKEN || !(await safeEqual(auth, 'Bearer ' + env.AGENT_TOKEN))) return new Response('Unauthorized', { status: 401 });
+  let who = null;
+  for (const a of AGENTS) if (env[a.secret] && (await safeEqual(auth, 'Bearer ' + env[a.secret]))) who = a;
+  if (!who) return new Response('Unauthorized', { status: 401 });
   const body = await req.text();
   if (body.length > MAX_BODY) return new Response('Too large', { status: 413 });
   let data;
   try { data = JSON.parse(body); } catch { return new Response('Bad JSON', { status: 400 }); }
   const now = Date.now();
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO latest (k, ts, data) VALUES (?1, ?2, ?3) ON CONFLICT(k) DO UPDATE SET ts = ?2, data = ?3').bind('agent', now, body),
-    env.DB.prepare('INSERT INTO samples (ts, kind, ok, ms, data) VALUES (?1, ?2, 1, NULL, ?3)').bind(now, 'agent', JSON.stringify({
+    env.DB.prepare('INSERT INTO latest (k, ts, data) VALUES (?1, ?2, ?3) ON CONFLICT(k) DO UPDATE SET ts = ?2, data = ?3').bind(who.key, now, body),
+    env.DB.prepare('INSERT INTO samples (ts, kind, ok, ms, data) VALUES (?1, ?2, 1, NULL, ?3)').bind(now, who.key, JSON.stringify({
       cpu: data.cpu, mem: data.mem && data.mem.pct, disk: data.disk && data.disk.pct, live: (data.games || []).filter((g) => g.live).length, chromiumMb: data.chromiumMb,
     })),
   ]);
@@ -148,10 +151,13 @@ async function timed(url, opts = {}) {
   try {
     const res = await fetch(url, Object.assign({ redirect: 'follow', headers: { 'User-Agent': 'hoops-ops-monitor', Accept: 'application/json, text/html' }, signal: AbortSignal.timeout(opts.timeout || 10000) }, opts.fetch));
     const ms = Date.now() - t0;
-    const body = opts.body ? await res.text() : (await res.arrayBuffer(), '');
+    const body = opts.body || opts.expect ? await res.text() : (await res.arrayBuffer(), '');
     // Cloudflare refuses some Worker-to-Worker fetches in the same zone (error 1042): not a real outage.
     const unknown = res.status === 403 && /error code: 1042/.test(body || '');
-    return { ok: res.ok, status: res.status, ms, body, unknown };
+    let ok = opts.anyStatus ? res.status < 500 : res.ok;
+    let error;
+    if (ok && opts.expect && !String(body).includes(opts.expect)) { ok = false; error = 'Missing "' + opts.expect + '"'; }
+    return { ok, status: res.status, ms, body, unknown, error };
   } catch (e) {
     const msg = String(e && e.message || e);
     const error = e && e.name === 'TimeoutError' ? 'Timed out after ' + ((opts.timeout || 10000) / 1000) + ' s'
@@ -164,7 +170,12 @@ export async function runChecks(env, when = new Date()) {
   const now = when.getTime();
   const minute = when.getUTCMinutes();
   const jobs = { bc_api: timed(BC_PING), bc_site: timed(BC_SITE) };
-  for (const [name, url] of Object.entries(SITES)) jobs['site:' + name] = timed(url, { body: url.includes('portal') || url.includes('fouls') });
+  const urgent = isUrgent(now, env.URGENT_DAYS);
+  const sinceMidnight = Math.floor(now / 60000);
+  for (const [name, site] of Object.entries(SITES)) {
+    if (sinceMidnight % checkEvery(site, urgent) !== 0) continue;
+    jobs['site:' + name] = timed(site.url, site);
+  }
   const doSchema = minute % 15 === 0 || !(await getLatest(env, 'schema'));
   if (doSchema) jobs.schema = timed(BC_SCHEMA, { body: true, timeout: 20000 });
 
@@ -223,9 +234,9 @@ async function recentChecks(env, since) {
 }
 
 async function currentState(env, now) {
-  const [agent, schema, checks] = await Promise.all([getLatest(env, 'agent'), getLatest(env, 'schema'), recentChecks(env, now - 15 * 60000)]);
-  const problems = evaluate({ now, agent, checks, schema: schema && schema.data });
-  return { agent, schema, checks, problems };
+  const [agent, homelab, schema, checks] = await Promise.all([getLatest(env, 'agent'), getLatest(env, 'agent:homelab'), getLatest(env, 'schema'), recentChecks(env, now - 15 * 60000)]);
+  const problems = evaluate({ now, agent, homelab, checks, schema: schema && schema.data, urgentDays: env.URGENT_DAYS });
+  return { agent, homelab, schema, checks, problems };
 }
 
 // ---------- Alerts ----------
@@ -242,7 +253,7 @@ async function updateAlerts(env, now) {
     if (!row || !row.firing) {
       stmts.push(env.DB.prepare('INSERT INTO alerts (k, firing, since, count, message, notified) VALUES (?1, 1, ?2, 1, ?3, 1) ON CONFLICT(k) DO UPDATE SET firing = 1, since = ?2, count = 1, message = ?3, notified = 1').bind(p.k, now, p.title));
       stmts.push(env.DB.prepare('INSERT INTO events (ts, k, level, message) VALUES (?1, ?2, ?3, ?4)').bind(now, p.k, p.level, p.title + (p.detail ? '. ' + p.detail : '')));
-      sends.push(notify(env, p.title, p.detail, p.level === 'bad' ? 'high' : 'default'));
+      sends.push(notify(env, p.title, p.detail, p.quiet ? 'low' : p.level === 'bad' ? 'high' : 'default'));
     } else {
       stmts.push(env.DB.prepare('UPDATE alerts SET count = count + 1, message = ?2 WHERE k = ?1').bind(p.k, p.title));
     }
@@ -279,13 +290,13 @@ async function status(env) {
   const now = Date.now();
   const st = await currentState(env, now);
   const [series, events] = await Promise.all([
-    env.DB.prepare("SELECT ts, kind, ok, ms, data FROM samples WHERE ts >= ?1 AND kind IN ('agent', 'bc_api') ORDER BY ts").bind(now - 3 * 3600000).all(),
+    env.DB.prepare("SELECT ts, kind, ok, ms, data FROM samples WHERE kind IN ('agent', 'agent:homelab', 'bc_api') AND ts >= ?1 ORDER BY ts").bind(now - 3 * 3600000).all(),
     env.DB.prepare('SELECT ts, k, level, message FROM events ORDER BY ts DESC LIMIT 20').all(),
   ]);
-  const bcSeries = [], agentSeries = [];
+  const bcSeries = [], agentSeries = [], homelabSeries = [];
   for (const r of series.results) {
     if (r.kind === 'bc_api') bcSeries.push([r.ts, r.ok ? r.ms : null]);
-    else { const d = JSON.parse(r.data || '{}'); agentSeries.push([r.ts, d.cpu, d.mem, d.live]); }
+    else { const d = JSON.parse(r.data || '{}'); (r.kind === 'agent' ? agentSeries : homelabSeries).push([r.ts, d.cpu, d.mem, d.live]); }
   }
   const latestChecks = {};
   for (const [k, rows] of Object.entries(st.checks)) latestChecks[k] = rows[0];
@@ -294,9 +305,13 @@ async function status(env) {
     overall: overall(st.problems),
     problems: st.problems,
     agent: st.agent ? { ts: st.agent.ts, ageSec: Math.round((now - st.agent.ts) / 1000), data: st.agent.data } : null,
+    homelab: st.homelab ? { ts: st.homelab.ts, ageSec: Math.round((now - st.homelab.ts) / 1000), data: st.homelab.data } : null,
+    homelabSetUp: !!env.AGENT_TOKEN_HOMELAB,
     checks: latestChecks,
+    sites: Object.fromEntries(Object.entries(SITES).map(([n, x]) => [n, { host: new URL(x.url).host, tier: x.tier }])),
+    urgent: isUrgent(now, env.URGENT_DAYS),
     schema: st.schema ? st.schema.data : null,
-    bcSeries, agentSeries,
+    bcSeries, agentSeries, homelabSeries,
     events: events.results,
     limits: LIMITS,
     alertsOn: !!env.NTFY_TOPIC,
