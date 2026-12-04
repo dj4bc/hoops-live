@@ -48,7 +48,7 @@ window.HOOPS_CONFIG = {
     { slug: 'magic', name: 'Magic', short: 'Magic', match: '^Magic\\b',
       colours: { primary: '#21924A', dark: '#201E1E', accent: '#F16935' } },
     { slug: 'tigers', name: 'Tigers', short: 'Tigers', match: '^Tigers',
-      colours: { primary: '#1A1A1A', dark: '#040401', accent: '#FCEE06' } }
+      colours: { primary: '#1A1A1A', dark: '#040401', accent: '#FFB81C' } }
   ],
   // Club subdomains, e.g. panthers.adamforb.es opens Angaston Panthers.
   hosts: { panthers: 'angaston', angaston: 'angaston' }
