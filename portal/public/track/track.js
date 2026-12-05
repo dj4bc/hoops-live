@@ -102,7 +102,7 @@
     return c || { slug, short: slug, name: slug };
   }
   function header(back, title, sub, extra) {
-    return '<header class="hd"><div class="top">' + (back ? '<a href="' + esc(back[0]) + '">◀ ' + esc(back[1]) + '</a>' : '<span>Team stat tracker</span>') + '<span class="plus">PLUS</span></div>' +
+    return '<header class="hd"><div class="top">' + (back ? '<a class="back-btn" href="' + esc(back[0]) + '"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 5l-7 7 7 7"/></svg>' + esc(back[1]) + '</a>' : '<span>Team stat tracker</span>') + '<span class="plus">PLUS</span></div>' +
       '<h1>' + esc(title) + '</h1>' + (sub ? '<div class="s">' + esc(sub) + '</div>' : '') + (extra || '') + '</header>';
   }
   const fmtDay = (d) => { try { return new Date(d + 'T00:00:00').toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' }); } catch (e) { return d; } };
