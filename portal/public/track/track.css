@@ -6,11 +6,14 @@ a { color: var(--p); }
 button { font: inherit; cursor: pointer; }
 .muted { color: var(--muted); }
 .pad { padding: 16px; }
-.hd { background: linear-gradient(160deg, var(--p), var(--d) 70%); color: #fff; padding: 14px 16px 16px; padding-top: max(14px, env(safe-area-inset-top)); }
+.hd { background: linear-gradient(160deg, var(--p), var(--d) 70%); color: #fff; padding: 14px 16px 16px; padding-top: calc(env(safe-area-inset-top, 0px) + 22px); }
 .hd .top { display: flex; align-items: center; gap: 10px; font-size: 14px; color: #C9D6F5; }
 .hd .top a, .hd .top button { color: #C9D6F5; text-decoration: none; background: none; border: 0; padding: 0; font-size: 14px; }
+.hd .top a.back-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 40px; max-width: 70%; padding: 0 16px 0 10px; background: #fff; border: 1.5px solid rgba(255,255,255,.6); border-radius: 999px; box-shadow: 0 1px 2px rgba(0,0,0,.12); color: var(--d); font-weight: 600; font-size: 15px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.hd .top a.back-btn:active { background: #E8ECF4; }
+.hd .top a.back-btn svg { flex: none; }
 .hd .plus { margin-left: auto; background: var(--a); color: var(--d); font-weight: 800; font-size: 11px; border-radius: 6px; padding: 2px 7px; letter-spacing: 1px; }
-.hd h1 { font-family: var(--display); font-weight: 800; font-size: 30px; line-height: 1.05; margin: 8px 0 0; letter-spacing: .3px; }
+.hd h1 { font-family: var(--display); font-weight: 800; font-size: 30px; line-height: 1.05; margin: 12px 0 0; letter-spacing: .3px; }
 .hd .s { font-size: 14px; color: #C9D6F5; margin-top: 3px; }
 .lbl { font-size: 12px; font-weight: 800; letter-spacing: 1.6px; color: #B4741A; margin: 18px 0 8px; text-transform: uppercase; }
 .card { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; margin-bottom: 12px; }
