@@ -255,13 +255,13 @@
     };
     app.innerHTML = header(siteBack(club, team), team, teamSub(club, team)) + installTip() + '<div class="pad">' +
       (live.length ? '<div class="lbl" style="margin-top:4px">Live now</div><div class="card">' + live.map(gameRow).join('') + '</div>' : '') +
-      '<a class="btn" href="' + teamHref(club, team) + '/new">＋ Start tracking ' + (nextGame(club, team) ? 'v ' + esc(nextGame(club, team).opp) : 'a game') + '</a>' +
-      '<a class="btn vid" href="' + teamHref(club, team) + '/past">🎥 Record from video <span class="ptag p-part" id="need" hidden></span></a>' +
+      '<a class="btn" href="' + teamHref(club, team) + '/new">＋ Start live tracking</a>' +
+      '<a class="btn vid" href="' + teamHref(club, team) + '/past"><span style="white-space:nowrap">🎥 Track from video</span> <span class="ptag p-part" id="need" hidden></span></a>' +
       '<div class="lbl">Games</div><div class="card">' + (done.length ? done.map(gameRow).join('') : '<div class="muted">No finished games yet. Start one at tip-off.</div>') + '</div>' +
       trends(done.filter((g) => !partDone(g)).reverse()) +
       '<p class="muted" style="font-size:13px">Team totals only, no player names. Only people with the team PIN can see this page.</p>' +
       '<button class="btn o sm" id="lock" type="button">Lock this phone</button></div>';
-    // How many played games still have no stats, on the Record from video button.
+    // How many played games still have no stats, on the Track from video button.
     pastGames(club, team).then((pg) => {
       const n = (pg || []).filter((x) => { const g = trackedFor(x, data.games); return !g || partDone(g); }).length;
       const el = here === view && app.querySelector('#need');
@@ -306,7 +306,7 @@
   /* ---------- record from video: the team's played games ---------- */
   async function renderPast(club, team, tok) {
     const here = view;
-    const top = (sub) => header([teamHref(club, team), team], 'Record from video', sub);
+    const top = (sub) => header([teamHref(club, team), team], 'Track from video', sub);
     app.innerHTML = top('Pick the game you are watching') + '<div class="pad muted">Loading…</div>';
     let data, pg;
     try { [data, pg] = await Promise.all([api('/team', { token: tok }), pastGames(club, team)]); }
@@ -416,7 +416,7 @@
         } catch (err) { e.target.disabled = false; if (!lockedOut(club, team, err)) body.querySelector('#msg').textContent = err.message; }
       });
     }
-    app.innerHTML = (vg ? header([teamHref(club, team) + '/past', 'Record from video'], 'v ' + vg.opp + ' · ' + fmtDay(vg.d), [vg.r, resultText(vg.us, vg.them, true), '🎥 from video'].filter(Boolean).join(' · '))
+    app.innerHTML = (vg ? header([teamHref(club, team) + '/past', 'Track from video'], 'v ' + vg.opp + ' · ' + fmtDay(vg.d), [vg.r, resultText(vg.us, vg.them, true), '🎥 from video'].filter(Boolean).join(' · '))
       : header([teamHref(club, team), team], 'This game\'s focus', 'Pick what the team is working on today')) + '<div class="pad" id="body"></div>';
     draw();
   }
