@@ -38,6 +38,41 @@
     if (!/^portal\./.test(location.hostname)) return [location.origin + '/', 'Club site'];
     return null;
   }
+  /* ---------- past games from BasketballConnect (for recording from video) ---------- */
+  // The club site's Coach button sends the team's BasketballConnect team and competition ids. They are kept
+  // on the phone, so the tracker can list the team's played games even when opened from the home screen.
+  const BC_API = 'https://api-basketball.squadi.com';
+  const srcKey = (club, team) => 'trk.src.' + club + '|' + team;
+  const oppName = (n) => String(n || '').trim().replace(/\s+/g, ' ').replace(/^(U\d+|S|R)[BGMW]\s+/, '');
+  async function pastGames(club, team) {
+    const src = store.get(srcKey(club, team));
+    if (!src || !src.tid || !src.c) return null;
+    const ck = 'trk.past.' + club + '|' + team;
+    try { const c = JSON.parse(sessionStorage.getItem(ck) || 'null'); if (c && c.at > Date.now() - 5 * 60e3 && c.tid === src.tid) return c.games; } catch (e) { /* refetch */ }
+    const res = await fetch(BC_API + '/livescores/round/matches?competitionId=' + encodeURIComponent(src.c) + '&divisionId=&teamIds=[' + encodeURIComponent(src.tid) + ']&ignoreStatuses=[1]', { cache: 'no-store' });
+    if (!res.ok) throw new Error('BasketballConnect didn\'t respond (' + res.status + '). Try again in a minute.');
+    const j = await res.json();
+    const games = [];
+    (j.rounds || []).forEach((rd) => (rd.matches || []).forEach((m) => {
+      const home = m.team1 && m.team1.id === src.tid, us = home ? m.team1 : m.team2, them = home ? m.team2 : m.team1;
+      if (!us || us.id !== src.tid || !them || /^bye$/i.test((them.name || '').trim())) return;
+      if (String(m.matchStatus || '').toUpperCase() !== 'ENDED') return;              // played and finalised only
+      const su = home ? m.team1Score : m.team2Score, st = home ? m.team2Score : m.team1Score;
+      if (!(su || 0) && !(st || 0)) return;                                           // abandoned / forfeit, no result
+      const d = new Date(m.startTime);
+      if (!(d < new Date())) return;
+      games.push({ m: m.id, opp: oppName(them.name), d: new Date(d.getTime() + 10.5 * 3600e3).toISOString().slice(0, 10), r: rd.name || '', home, us: su || 0, them: st || 0, t: d.getTime() });
+    }));
+    games.sort((a, b) => b.t - a.t);
+    try { sessionStorage.setItem(ck, JSON.stringify({ at: Date.now(), tid: src.tid, games })); } catch (e) { /* fine */ }
+    return games;
+  }
+  // Which tracker game (if any) belongs to a BasketballConnect game. Older games have no match id: same day counts.
+  function trackedFor(pg, games) {
+    return games.find((g) => g.matchId === pg.m) || games.find((g) => !g.matchId && g.date === pg.d) || null;
+  }
+  const resultText = (us, them, long) => (us > them ? (long ? 'Won ' : 'W ') : us < them ? (long ? 'Lost ' : 'L ') : (long ? 'Drew ' : 'D ')) + us + '-' + them;
+  const partDone = (g) => g.mode === 'video' && g.status === 'live';
   const tokKey = (club, team) => 'trk.tok.' + club + '|' + team;
   function token(club, team) { const t = store.get(tokKey(club, team)); return t && t.expires > Date.now() ? t.token : null; }
   async function api(path, opts) {
@@ -113,6 +148,8 @@
     // The club site sends the next game (opponent, date, match id) so the coach never types it.
     if (parts[0] === 't' && parts[1] && parts[2] && (params.has('opp') || params.has('back'))) {
       if (params.has('opp')) try { sessionStorage.setItem(nextKey(parts[1], parts[2]), JSON.stringify({ opp: params.get('opp'), d: params.get('d'), m: params.get('m'), r: params.get('r') })); } catch (e) { /* fine */ }
+      const tid = parseInt(params.get('tid'), 10), c = parseInt(params.get('c'), 10);
+      if (tid > 0 && c > 0) store.set(srcKey(parts[1], parts[2]), { tid, c });
       const b = safeUrl(params.get('back') || '');
       if (b) store.set(backKey(parts[1], parts[2]), b);
       history.replaceState(null, '', '#' + raw.slice(0, qi));
@@ -127,6 +164,8 @@
         const tok = token(club, team);
         if (!tok) return renderPin(club, team);
         if (parts[3] === 'new') return renderNew(club, team, tok);
+        if (parts[3] === 'past') return renderPast(club, team, tok);
+        if (parts[3] === 'video' && parts[4]) return renderNew(club, team, tok, parseInt(parts[4], 10));
         if (parts[3] === 'g' && parts[4]) return parts[5] === 'summary' ? renderSummary({ id: parts[4], club, team, tok }) : renderScore({ id: parts[4], club, team, tok });
         return renderTeam(club, team, tok);
       }
@@ -201,24 +240,33 @@
     if (here !== view) return;
     // A game left running after its day (nobody tapped Finish) shows with the finished games.
     const today = new Date(Date.now() + 10.5 * 3600e3).toISOString().slice(0, 10);
-    const isLive = (g) => g.status === 'live' && !(g.date && g.date < today);
+    const isLive = (g) => g.mode !== 'video' && g.status === 'live' && !(g.date && g.date < today);
     const live = data.games.filter(isLive);
-    const done = data.games.filter((g) => !isLive(g));
+    // Newest game first by the day it was played (a video game recorded today for last month sits in its place).
+    const done = data.games.filter((g) => !isLive(g)).sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.createdAt - a.createdAt);
     const gameRow = (g) => {
       const res = g.metrics.map((m) => { const def = CAT.byId[m.id]; return def ? goalHit(def, m.goal, measure(def, g.totals[m.id] || {})) : null; }).filter((x) => x != null);
       const hit = res.filter(Boolean).length;
       const d = new Date(g.date + 'T00:00:00');
       return '<a class="gl" href="' + teamHref(club, team) + '/g/' + g.id + (isLive(g) ? '' : '/summary') + '"><div class="d">' + esc(d.toLocaleDateString('en-AU', { month: 'short' }).toUpperCase()) + '<b>' + d.getDate() + '</b></div>' +
-        '<div class="grow"><div class="t">' + esc(g.opponent ? 'v ' + g.opponent : 'Game') + '</div><div class="m">' + esc(g.metrics.map((m) => (CAT.byId[m.id] || {}).name).filter(Boolean).join(' · ')) + '</div></div>' +
-        (isLive(g) ? '<span class="pill live">LIVE</span>' : res.length ? '<span class="pill' + (hit === res.length ? '' : ' miss') + '">' + hit + '/' + res.length + ' goals</span>' : '') + '</a>';
+        '<div class="grow"><div class="t">' + esc(g.opponent ? 'v ' + g.opponent : 'Game') + (g.mode === 'video' ? ' <span class="ptag p-vid" title="Recorded from video">🎥</span>' : '') + '</div><div class="m">' +
+        esc(g.score ? resultText(g.score[0], g.score[1]) + (g.mode === 'video' ? ' · from video' : ' · tracked live') : g.metrics.map((m) => (CAT.byId[m.id] || {}).name).filter(Boolean).join(' · ')) + '</div></div>' +
+        (isLive(g) ? '<span class="pill live">LIVE</span>' : partDone(g) ? '<span class="ptag p-part">Part done</span>' : res.length ? '<span class="pill' + (hit === res.length ? '' : ' miss') + '">' + hit + '/' + res.length + ' goals</span>' : '') + '</a>';
     };
     app.innerHTML = header(siteBack(club, team), team, teamSub(club, team)) + installTip() + '<div class="pad">' +
       (live.length ? '<div class="lbl" style="margin-top:4px">Live now</div><div class="card">' + live.map(gameRow).join('') + '</div>' : '') +
       '<a class="btn" href="' + teamHref(club, team) + '/new">＋ Start tracking ' + (nextGame(club, team) ? 'v ' + esc(nextGame(club, team).opp) : 'a game') + '</a>' +
+      '<a class="btn vid" href="' + teamHref(club, team) + '/past">🎥 Record from video <span class="ptag p-part" id="need" hidden></span></a>' +
       '<div class="lbl">Games</div><div class="card">' + (done.length ? done.map(gameRow).join('') : '<div class="muted">No finished games yet. Start one at tip-off.</div>') + '</div>' +
-      trends(done.slice().reverse()) +
+      trends(done.filter((g) => !partDone(g)).reverse()) +
       '<p class="muted" style="font-size:13px">Team totals only, no player names. Only people with the team PIN can see this page.</p>' +
       '<button class="btn o sm" id="lock" type="button">Lock this phone</button></div>';
+    // How many played games still have no stats, on the Record from video button.
+    pastGames(club, team).then((pg) => {
+      const n = (pg || []).filter((x) => { const g = trackedFor(x, data.games); return !g || partDone(g); }).length;
+      const el = here === view && app.querySelector('#need');
+      if (el && n) { el.textContent = n + ' need' + (n === 1 ? 's' : '') + ' stats'; el.hidden = false; }
+    }).catch(() => {});
     app.querySelector('#lock').addEventListener('click', async () => {
       await api('/lock', { method: 'POST', token: tok }).catch(() => {});
       store.del(tokKey(club, team)); route();
@@ -226,11 +274,12 @@
   }
   function trends(games) { // oldest first
     const ids = [];
+    let anyVideo = false;
     games.forEach((g) => g.metrics.forEach((m) => { if (!ids.includes(m.id) && CAT.byId[m.id]) ids.push(m.id); }));
     if (!ids.length || games.length < 2) return '';
     const rows = ids.map((id) => {
       const def = CAT.byId[id];
-      const pts = games.map((g) => { const m = g.metrics.find((x) => x.id === id); if (!m) return null; const v = measure(def, g.totals[id] || {}); return { y: def.goal === 'pct' ? v.pct : v.n, goal: m.goal }; });
+      const pts = games.map((g) => { const m = g.metrics.find((x) => x.id === id); if (!m) return null; const v = measure(def, g.totals[id] || {}); return { y: def.goal === 'pct' ? v.pct : v.n, goal: m.goal, video: g.mode === 'video' }; });
       const ys = pts.filter((p) => p && p.y != null).map((p) => p.y);
       if (ys.length < 2) return '';
       const lastGoal = (pts.filter((p) => p && p.goal != null).pop() || {}).goal;
@@ -241,20 +290,69 @@
       const line = pts.map((p, i) => (p && p.y != null ? (5 + i * step).toFixed(1) + ',' + Y(p.y).toFixed(1) : null)).filter(Boolean);
       const last = line[line.length - 1].split(',');
       const col = def.goal === 'under' ? '#C53030' : def.goal === 'pct' ? '#2B6CB0' : '#2F855A';
+      // Games recorded from video are hollow dots, so a coach can tell them apart from live-tracked ones.
+      const lastPt = pts.filter((p) => p && p.y != null).pop();
+      const vids = pts.map((p, i) => (p && p.y != null && p.video && p !== lastPt ? '<circle cx="' + (5 + i * step).toFixed(1) + '" cy="' + Y(p.y).toFixed(1) + '" r="4" fill="#fff" stroke="' + col + '" stroke-width="2" vector-effect="non-scaling-stroke"/>' : '')).join('');
+      if (pts.some((p) => p && p.y != null && p.video)) anyVideo = true;
       return '<div class="spark"><div class="k">' + esc(def.name) + '<small>' + esc(lastGoal != null ? 'goal ' + goalText(def, lastGoal) : def.group) + '</small></div>' +
         '<svg viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">' + (lastGoal != null ? '<line x1="0" x2="' + W + '" y1="' + Y(lastGoal).toFixed(1) + '" y2="' + Y(lastGoal).toFixed(1) + '" stroke="#CBD2DC" stroke-dasharray="4 4"/>' : '') +
-        '<polyline fill="none" stroke="' + col + '" stroke-width="2.5" vector-effect="non-scaling-stroke" points="' + line.join(' ') + '"/><circle cx="' + last[0] + '" cy="' + last[1] + '" r="4" fill="' + col + '"/></svg>' +
+        '<polyline fill="none" stroke="' + col + '" stroke-width="2.5" vector-effect="non-scaling-stroke" points="' + line.join(' ') + '"/>' + vids +
+        '<circle cx="' + last[0] + '" cy="' + last[1] + '" r="4" fill="' + (lastPt.video ? '#fff' : col) + '" stroke="' + col + '" stroke-width="2" vector-effect="non-scaling-stroke"/></svg>' +
         '<div class="v">' + ys[ys.length - 1] + (def.goal === 'pct' ? '%' : '') + '</div></div>';
     }).join('');
-    return rows ? '<div class="lbl">Season trends</div><div class="card">' + rows + '</div>' : '';
+    return rows ? '<div class="lbl">Season trends</div><div class="card">' + rows + (anyVideo ? '<div class="muted" style="font-size:12px;margin-top:6px">○ Hollow dot = recorded from video. Part-done games are left out.</div>' : '') + '</div>' : '';
+  }
+
+  /* ---------- record from video: the team's played games ---------- */
+  async function renderPast(club, team, tok) {
+    const here = view;
+    const top = (sub) => header([teamHref(club, team), team], 'Record from video', sub);
+    app.innerHTML = top('Pick the game you are watching') + '<div class="pad muted">Loading…</div>';
+    let data, pg;
+    try { [data, pg] = await Promise.all([api('/team', { token: tok }), pastGames(club, team)]); }
+    catch (e) { if (!lockedOut(club, team, e) && here === view) app.querySelector('.pad').innerHTML = '<div class="err">' + esc(e.message) + '</div><button class="btn o" type="button" onclick="location.reload()">Try again</button>'; return; }
+    if (here !== view) return;
+    if (!pg) {
+      const sb = siteBack(club, team);
+      app.innerHTML = top('') + '<div class="pad"><div class="card">The tracker doesn\'t know this team\'s games yet. Open it once from the <b>Coach</b> button on your team\'s page on the club site, then come back here.</div>' +
+        (sb ? '<a class="btn o" href="' + esc(sb[0]) + '">Go to the team page</a>' : '') + '</div>';
+      return;
+    }
+    const row = (x) => {
+      const g = trackedFor(x, data.games);
+      const tag = !g ? '<span class="ptag p-none">No stats</span>' : partDone(g) ? '<span class="ptag p-part">Part done</span>' :
+        g.mode === 'video' ? '<span class="ptag p-vid">🎥 Video</span>' : '<span class="ptag p-live">● Live</span>';
+      // No stats: set up the game. Part done: carry on recording. Recorded: open the summary.
+      const href = !g ? teamHref(club, team) + '/video/' + x.m : teamHref(club, team) + '/g/' + g.id + (partDone(g) ? '' : '/summary');
+      const d = new Date(x.d + 'T00:00:00');
+      return '<a class="gl" href="' + href + '"><div class="d">' + esc(d.toLocaleDateString('en-AU', { month: 'short' }).toUpperCase()) + '<b>' + d.getDate() + '</b></div>' +
+        '<div class="grow"><div class="t">v ' + esc(x.opp) + '</div><div class="m">' + esc([x.r, x.home ? 'Home' : 'Away'].filter(Boolean).join(' · ')) + '</div></div>' +
+        '<div class="rt"><span class="sc ' + (x.us > x.them ? 'w' : x.us < x.them ? 'l' : '') + '">' + esc(resultText(x.us, x.them)) + '</span>' + tag + '</div></a>';
+    };
+    const need = pg.filter((x) => { const g = trackedFor(x, data.games); return !g || partDone(g); });
+    const done = pg.filter((x) => !need.includes(x));
+    app.innerHTML = top('Pick the game you are watching') + '<div class="pad">' +
+      (pg.length ? '' : '<div class="card muted">No finished games yet this season.</div>') +
+      (need.length ? '<div class="lbl" style="margin-top:2px">Needs stats (' + need.length + ')</div><div class="card" style="padding:4px 14px">' + need.map(row).join('') + '</div>' : pg.length ? '<div class="card">Every game has stats. Nice work.</div>' : '') +
+      (done.length ? '<div class="lbl">Already recorded</div><div class="card" style="padding:4px 14px">' + done.map(row).join('') + '</div>' : '') +
+      '<p class="muted" style="font-size:12px;margin:4px 2px">Scores from BasketballConnect. Byes, forfeits and games not yet finalised are left out.</p></div>';
   }
 
   /* ---------- pick this game's focus ---------- */
-  async function renderNew(club, team, tok) {
+  async function renderNew(club, team, tok, videoMatch) {
     const here = view;
     app.innerHTML = header([teamHref(club, team), team], 'This game\'s focus') + '<div class="pad muted">Loading…</div>';
-    let data;
-    try { data = await api('/team', { token: tok }); } catch (e) { if (!lockedOut(club, team, e)) app.querySelector('.pad').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; return; }
+    let data, vg = null;
+    try {
+      data = await api('/team', { token: tok });
+      // From video: the game comes from the past games list, already played on BasketballConnect.
+      if (videoMatch) {
+        vg = ((await pastGames(club, team)) || []).find((x) => x.m === videoMatch);
+        if (!vg) throw new Error('That game isn\'t in this team\'s finished games.');
+        const had = trackedFor(vg, data.games);
+        if (had) { location.replace(teamHref(club, team) + '/g/' + had.id + (partDone(had) ? '' : '/summary')); return; }
+      }
+    } catch (e) { if (!lockedOut(club, team, e) && here === view) app.querySelector('.pad').innerHTML = '<div class="err">' + esc(e.message) + '</div>'; return; }
     if (here !== view) return;
     const last = data.games[0];
     const max = CAT.max || 4;
@@ -274,7 +372,7 @@
       CAT.metrics.forEach((m) => { if (!groups.includes(m.group)) groups.push(m.group); });
       const chips = (last ? [['last', '↻ Same as last game']] : []).concat([['core', 'Club core']], Object.keys(CAT.presets).map((k) => [k, k]));
       app.querySelector('#body').innerHTML =
-        (nx && !app.dataset.edit ? '<div class="card row" style="margin-top:2px"><div class="grow"><div class="lbl" style="margin:0 0 2px">This game</div><b>v ' + esc(nx.opp) + '</b><div class="muted" style="font-size:14px">' + esc([nx.r, nx.d ? fmtDay(nx.d) : ''].filter(Boolean).join(' · ')) + '</div></div><button type="button" class="btn o sm" id="other">Different game</button></div>'
+        (vg ? '' : nx && !app.dataset.edit ? '<div class="card row" style="margin-top:2px"><div class="grow"><div class="lbl" style="margin:0 0 2px">This game</div><b>v ' + esc(nx.opp) + '</b><div class="muted" style="font-size:14px">' + esc([nx.r, nx.d ? fmtDay(nx.d) : ''].filter(Boolean).join(' · ')) + '</div></div><button type="button" class="btn o sm" id="other">Different game</button></div>'
           : '<div class="lbl" style="margin-top:4px">Opponent (optional)</div><input class="field" id="opp" placeholder="e.g. Echoes Dark" maxlength="60" value="' + esc(app.dataset.opp || '') + '">') +
         '<div class="lbl">Start from</div><div class="chips">' + chips.map(([k, l]) => '<button type="button" class="chip' + (from === k ? ' on' : '') + '" data-from="' + esc(k) + '">' + esc(l) + '</button>').join('') + '</div>' +
         '<div class="lbl">Pick up to ' + max + ' · set a goal <span style="color:var(--muted);letter-spacing:0">(' + chosen.size + '/' + max + ')</span></div><div class="card" style="padding-top:2px">' +
@@ -285,8 +383,9 @@
             (on && m.goal !== 'none' ? '<div class="goal">Goal: ' + (m.goal === 'under' ? 'under ' : '') + '<input type="number" inputmode="numeric" min="0" max="' + (m.goal === 'pct' ? 100 : 999) + '" data-goal="' + m.id + '" value="' + esc(chosen.get(m.id)) + '" placeholder="–">' +
               (m.goal === 'atleast' ? ' or more' : m.goal === 'pct' ? '% made' : '') + '</div>' : '') + '</div></div>';
         }).join('')).join('') + '</div>' +
-        '<div class="err" id="msg"></div><button class="btn" id="go" type="button"' + (chosen.size ? '' : ' disabled') + '>Start tracking</button>' +
-        '<p class="muted" style="font-size:13px">Goals are optional. You will get a scorer link to share with whoever is tapping.</p>';
+        '<div class="err" id="msg"></div><button class="btn" id="go" type="button"' + (chosen.size ? '' : ' disabled') + '>' + (vg ? '🎥 Start recording' : 'Start tracking') + '</button>' +
+        (vg ? '<p class="muted" style="font-size:13px">Goals are optional. Pause the video whenever you like: every tap is saved, and you can stop and carry on later.</p>'
+          : '<p class="muted" style="font-size:13px">Goals are optional. You will get a scorer link to share with whoever is tapping.</p>');
       const body = app.querySelector('#body');
       const oppEl = body.querySelector('#opp');
       if (oppEl) oppEl.addEventListener('input', (e) => { app.dataset.opp = e.target.value; });
@@ -306,13 +405,19 @@
       body.querySelector('#go').addEventListener('click', async (e) => {
         e.target.disabled = true;
         try {
-          const g = await api('/games', { method: 'POST', token: tok, body: { opponent: nx && !app.dataset.edit ? nx.opp : app.dataset.opp || '', date: nx && !app.dataset.edit && nx.d ? nx.d : today, metrics: [...chosen].map(([id, goal]) => ({ id, goal: goal === '' ? null : Number(goal) })) } });
+          const metrics = [...chosen].map(([id, goal]) => ({ id, goal: goal === '' ? null : Number(goal) }));
+          const useNext = nx && !app.dataset.edit;
+          const body = vg ? { mode: 'video', matchId: vg.m, opponent: vg.opp, date: vg.d, scoreUs: vg.us, scoreThem: vg.them, metrics }
+            : { opponent: useNext ? nx.opp : app.dataset.opp || '', date: useNext && nx.d ? nx.d : today, matchId: useNext && nx.m ? Number(nx.m) : null, metrics };
+          const g = await api('/games', { method: 'POST', token: tok, body });
           delete app.dataset.opp; delete app.dataset.edit;
-          location.hash = teamHref(club, team) + '/g/' + g.id + '?share=1';
+          if (g.existing) toast('This game already had stats, so you carry on from there.');
+          location.hash = teamHref(club, team) + '/g/' + g.id + (vg || g.existing ? '' : '?share=1');
         } catch (err) { e.target.disabled = false; if (!lockedOut(club, team, err)) body.querySelector('#msg').textContent = err.message; }
       });
     }
-    app.innerHTML = header([teamHref(club, team), team], 'This game\'s focus', 'Pick what the team is working on today') + '<div class="pad" id="body"></div>';
+    app.innerHTML = (vg ? header([teamHref(club, team) + '/past', 'Record from video'], 'v ' + vg.opp + ' · ' + fmtDay(vg.d), [vg.r, resultText(vg.us, vg.them, true), '🎥 from video'].filter(Boolean).join(' · '))
+      : header([teamHref(club, team), team], 'This game\'s focus', 'Pick what the team is working on today')) + '<div class="pad" id="body"></div>';
     draw();
   }
 
@@ -355,6 +460,28 @@
       return t;
     }
     function save() { store.set(qKey, queue); store.set(uKey, mine.slice(-200)); store.set(qtKey, quarter); }
+    // Recording from video (coach only): the tracker shows every tap so any one can be taken off, from any phone.
+    const video = () => game.mode === 'video' && !ctx.key;
+    function tapList() { // saved taps, then this phone's unsent ones, minus anything removed here
+      const gone = new Set(queue.filter((e) => e.del).map((e) => e.id));
+      const out = (game.taps || []).filter((t) => !gone.has(t.id));
+      const have = new Set(out.map((t) => t.id));
+      queue.forEach((e) => { if (!e.del && !have.has(e.id) && !gone.has(e.id)) out.push({ id: e.id, m: e.m, v: e.v, q: e.q }); });
+      return out;
+    }
+    function removeTap(t) {
+      const i = queue.findIndex((e) => e.id === t.id && !e.del);
+      const sending = inflight && inflight.has(t.id);
+      if (i >= 0 && !sending) queue.splice(i, 1);
+      else queue.push({ id: t.id, m: t.m, v: t.v, q: t.q, t: Date.now(), del: 1 });
+      mine = mine.filter((x) => x.id !== t.id);
+      save(); paint(); setTimeout(sync, 300);
+      toast('Removed: ' + ((CAT.byId[t.m] || {}).name || '') + (t.v === '+' ? '' : ' (' + t.v + ')') + ', ' + QNAME(t.q));
+    }
+    function minus(m) { // take off the newest tap of this stat in the quarter on screen
+      const t = tapList().filter((x) => x.m === m && x.q === quarter).pop();
+      if (t) removeTap(t); else toast('No ' + ((CAT.byId[m] || {}).name || '').toLowerCase() + ' in ' + QNAME(quarter) + ' to take off');
+    }
     async function sync() {
       if (inflight || !navigator.onLine) { paintStatus(); return; }
       if (!queue.length) { await fetchGame(); if (here === view) paint(); return; }
@@ -390,6 +517,7 @@
 
     function draw() {
       const opp = game.opponent ? 'v ' + game.opponent : fmtDay(game.date);
+      if (video()) return drawVideo(opp);
       app.innerHTML = header(back, ctx.key ? game.team : 'Tracking: this game\'s focus', ctx.key ? 'Scoring ' + opp : opp,
         '<div class="score-hd"><span id="qtag" class="qtag' + (game.status === 'live' ? '' : ' final') + '"></span><span id="sync" class="sync"></span>' +
         (ctx.key ? '' : '<button type="button" class="btn sm o" id="share" style="background:rgba(255,255,255,.15);color:#fff;border:0">Share scorer link</button>') + '</div>') +
@@ -417,8 +545,72 @@
       paint();
       if (wantShare && game.scorerKey && !ctx.shared) { ctx.shared = true; history.replaceState(null, '', location.hash.replace('?share=1', '')); view = here = location.hash; share(); }
     }
+    function drawVideo(opp) {
+      app.innerHTML = header(back, opp, game.opponent ? fmtDay(game.date) : null,
+        '<div class="score-hd"><span class="vtag">🎥 VIDEO</span>' + (game.score ? '<span style="font-size:14px">' + esc(resultText(game.score[0], game.score[1], true)) + '</span>' : '') + '<span id="sync" class="sync"></span></div>' +
+        '<div class="qtabs" id="qtabs"></div>') +
+        '<div class="pad" style="padding-bottom:96px"><div class="lbl" style="margin-top:2px">Tap as you watch · − takes one off</div><div class="tiles vt n' + game.metrics.length + '" id="tiles"></div>' +
+        '<div class="log" id="log"></div>' +
+        (game.status !== 'live' ? '<div class="card" style="margin-top:12px">This game is finished. Taps you add now still count. <a href="' + teamHref(ctx.club, ctx.team) + '/g/' + id + '/summary">See the summary</a></div>' : '') +
+        '</div><div class="bottom"><button type="button" id="later">' + (game.status === 'live' ? 'Save for later' : 'Done') + '</button><button type="button" id="qnext"></button><button type="button" id="finish" class="go">Finish</button></div>';
+      app.querySelector('#later').addEventListener('click', async (e) => {
+        e.target.disabled = true; await sync();
+        if (queue.length) toast('Saved on this phone. It will send when you have signal.');
+        location.hash = game.status === 'live' ? teamHref(ctx.club, ctx.team) : teamHref(ctx.club, ctx.team) + '/g/' + id + '/summary';
+      });
+      app.querySelector('#qnext').addEventListener('click', () => { quarter = Math.min(8, quarter + 1); save(); paint(); toast(QNAME(quarter)); });
+      const fin = app.querySelector('#finish');
+      fin.addEventListener('click', async () => {
+        if (game.status !== 'live') { location.hash = teamHref(ctx.club, ctx.team) + '/g/' + id + '/summary'; return; }
+        if (!finishArm) { finishArm = true; fin.textContent = 'Tap again'; fin.className = 'warn'; setTimeout(() => { finishArm = false; if (fin.isConnected) { fin.textContent = 'Finish'; fin.className = 'go'; } }, 3000); return; }
+        fin.disabled = true;
+        await sync();
+        if (queue.length) { fin.disabled = false; toast('Still sending taps. Try again when you have signal.'); return; }
+        try { await api('/games/' + id + '/finish', Object.assign({ method: 'POST' }, auth)); }
+        catch (e) { fin.disabled = false; toast(e.message); return; }
+        [qKey, uKey, qtKey].forEach(store.del);
+        location.hash = teamHref(ctx.club, ctx.team) + '/g/' + id + '/summary';
+      });
+      paint();
+    }
+    function paintVideo(t, flash) {
+      const tl = app.querySelector('#tiles');
+      tl.innerHTML = game.metrics.map((m, i) => {
+        const def = CAT.byId[m.id]; if (!def) return '';
+        const v = measure(def, sumTotals(t[m.id]));
+        const col = COLOURS[i % COLOURS.length];
+        const g = m.goal != null && def.goal !== 'none' ? 'Goal: ' + goalText(def, m.goal) : def.group;
+        const cls = 'tile' + (flash === m.id ? ' flash' : '');
+        const info = '<span class="info top" role="button" data-info="' + m.id + '" aria-label="What counts">?</span>';
+        if (def.tap === 'made_missed') {
+          return '<div class="' + cls + ' mmt wide" style="background:' + col + '">' + info + '<div><div class="k">' + esc(def.name) + '</div><div class="v">' + v.made + '<small>/' + v.att + '</small></div><div class="g">' + esc(g) + '</div></div>' +
+            '<div class="mm"><button type="button" data-tap="' + m.id + '" data-v="made">✓ Made</button><button type="button" data-tap="' + m.id + '" data-v="missed">✗ Missed</button><button type="button" class="mn" data-minus="' + m.id + '" aria-label="Take one off">−</button></div></div>';
+        }
+        return '<button type="button" class="' + cls + '" style="background:' + col + '" data-tap="' + m.id + '" data-v="+">' + info + '<div class="k">' + esc(def.name) + '</div><div class="v">' + v.n + '</div><div class="g">' + esc(g) + '</div>' +
+          '<span class="minus" role="button" data-minus="' + m.id + '" aria-label="Take one off">−</span></button>';
+      }).join('');
+      tl.querySelectorAll('[data-tap]').forEach((b) => b.addEventListener('click', (e) => { if (e.target.closest('[data-info],[data-minus]')) return; tap(b.dataset.tap, b.dataset.v); }));
+      tl.querySelectorAll('[data-minus]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); minus(b.dataset.minus); }));
+      tl.querySelectorAll('[data-info]').forEach((b) => b.addEventListener('click', (e) => { e.stopPropagation(); const d = CAT.byId[b.dataset.info]; sheet('<h3>' + esc(d.name) + '</h3><p>' + esc(d.def) + '</p><button class="btn" data-close>Got it</button>'); }));
+      // Quarter tabs: jump anywhere (rewinding the video is normal). A tick marks quarters that have taps.
+      const withTaps = new Set(tapList().map((x) => x.q));
+      const qs = [1, 2, 3, 4].concat(quarter > 4 || [...withTaps].some((q) => q > 4) ? [5] : []);
+      if (quarter > 5) qs.push(quarter);
+      const qt = app.querySelector('#qtabs');
+      qt.innerHTML = qs.map((q) => '<button type="button" data-q="' + q + '" class="' + (q === quarter ? 'on' : withTaps.has(q) ? 'dn' : '') + '">' + QNAME(q) + '</button>').join('');
+      qt.querySelectorAll('[data-q]').forEach((b) => b.addEventListener('click', () => { quarter = +b.dataset.q; save(); paint(); }));
+      app.querySelector('#qnext').textContent = QNAME(quarter) + ' ▸ ' + QNAME(quarter + 1);
+      const recent = tapList().slice(-4).reverse();
+      const colOf = (m) => COLOURS[Math.max(0, game.metrics.findIndex((x) => x.id === m)) % COLOURS.length];
+      const log = app.querySelector('#log');
+      log.innerHTML = '<div class="lh">Last taps</div>' + (recent.length ? recent.map((x) => '<div class="lr"><span class="q">' + QNAME(x.q) + '</span><span class="dot" style="background:' + colOf(x.m) + '"></span>' +
+        esc(((CAT.byId[x.m] || {}).name || x.m) + (x.v === '+' ? '' : ' ' + x.v)) + '<button type="button" class="x" data-del="' + esc(x.id) + '" aria-label="Remove">✕</button></div>').join('') : '<div class="muted" style="padding:6px 0">Nothing yet. Tap a tile when it happens on the video.</div>');
+      log.querySelectorAll('[data-del]').forEach((b) => b.addEventListener('click', () => { const x = tapList().find((y) => y.id === b.dataset.del); if (x) removeTap(x); }));
+      paintStatus();
+    }
     function paint(flash) {
       const tl = app.querySelector('#tiles'); if (!tl) return;
+      if (video()) return paintVideo(shown(), flash);
       const t = shown();
       tl.innerHTML = game.metrics.map((m, i) => {
         const def = CAT.byId[m.id]; if (!def) return '';
@@ -466,6 +658,8 @@
       const n = document.getElementById('native');
       if (n) n.onclick = () => navigator.share({ title: 'Scorer link: ' + game.team, text: 'Tap team stats for ' + game.team + (game.opponent ? ' v ' + game.opponent : ''), url: link }).catch(() => {});
     }
+    // Carrying on a video game on a new phone: start at the last quarter that has taps.
+    if (store.get(qtKey) == null && game.taps && game.taps.length) quarter = Math.max(...game.taps.map((t) => t.q));
     draw();
     timer = setInterval(sync, queue.length ? 4000 : 8000);
     window.addEventListener('online', sync);
@@ -493,7 +687,7 @@
     if (here !== view) return;
     // the previous finished game, for "last game" comparisons
     let prev = null;
-    if (team) { const done = team.games.filter((g) => g.status !== 'live'); const i = done.findIndex((g) => g.id === game.id); prev = i >= 0 ? done[i + 1] : done[0]; if (prev && prev.id === game.id) prev = null; }
+    if (team) { const done = team.games.filter((g) => g.status !== 'live').sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.createdAt - a.createdAt); const i = done.findIndex((g) => g.id === game.id); prev = i >= 0 ? done[i + 1] : done[0]; if (prev && prev.id === game.id) prev = null; }
     const rows = game.metrics.map((m) => {
       const def = CAT.byId[m.id]; if (!def) return null;
       const v = measure(def, sumTotals(game.totals[m.id]));
@@ -506,11 +700,16 @@
     const quarters = [];
     Object.values(game.totals).forEach((x) => Object.keys(x).forEach((q) => { if (!quarters.includes(+q)) quarters.push(+q); }));
     quarters.sort((a, b) => a - b);
-    const text = game.team + (game.opponent ? ' v ' + game.opponent : '') + ' (' + fmtDay(game.date) + ')\n' +
+    const vid = game.mode === 'video';
+    const score = game.score ? resultText(game.score[0], game.score[1], true) : '';
+    const text = game.team + (game.opponent ? ' v ' + game.opponent : '') + ' (' + fmtDay(game.date) + (score ? ', ' + score : '') + ')' + (vid ? ' · recorded from video' : '') + '\n' +
       rows.map((r) => r.def.name + ': ' + valueText(r.def, r.v) + (r.hit != null ? ' (goal ' + goalText(r.def, r.m.goal) + ' ' + (r.hit ? '✓' : '✗') + ')' : '')).join('\n') +
       (withGoal.length ? '\nTeam goals hit: ' + hits + ' of ' + withGoal.length : '');
-    app.innerHTML = header(back, (game.opponent ? 'v ' + game.opponent : 'Game') + ' · ' + fmtDay(game.date), withGoal.length ? 'Team goals: ' + hits + ' of ' + withGoal.length + ' hit' : game.team) +
-      '<div class="pad">' + (game.status === 'live' ? '<div class="card"><span class="pill live">LIVE</span> Still being tracked. Numbers will change.</div>' : '') +
+    const recAt = game.finishedAt || game.createdAt;
+    app.innerHTML = header(back, (game.opponent ? 'v ' + game.opponent : 'Game') + ' · ' + fmtDay(game.date), [score, withGoal.length ? 'Team goals: ' + hits + ' of ' + withGoal.length + ' hit' : game.team].filter(Boolean).join(' · '),
+      vid ? '<div class="score-hd" style="font-size:13px;justify-content:flex-start;gap:10px"><span class="vtag">🎥 VIDEO</span><span>Recorded from video' + (recAt ? ', ' + esc(new Date(recAt).toLocaleDateString('en-AU', { weekday: 'short', day: 'numeric', month: 'short' })) : '') + '</span></div>' : '') +
+      '<div class="pad">' + (game.status === 'live' ? (vid ? '<div class="card"><span class="ptag p-part">Part done</span> Recording isn\'t finished yet. <a href="' + teamHref(ctx.club, ctx.team) + '/g/' + game.id + '">Carry on recording</a></div>'
+        : '<div class="card"><span class="pill live">LIVE</span> Still being tracked. Numbers will change.</div>') : '') +
       '<div class="card" style="padding:2px 16px">' + rows.map((r) => '<div class="res"><div class="ic" style="background:' + (r.hit == null ? '#A0AEC0' : r.hit ? 'var(--ok)' : 'var(--bad)') + '">' + (r.hit == null ? '•' : r.hit ? '✓' : '✗') + '</div>' +
         '<div class="grow"><div class="k">' + esc(r.def.name) + (r.hit != null ? ' · ' + esc(goalText(r.def, r.m.goal)) : '') + '</div><div class="dd">' + esc(r.cmp || r.def.group) + '</div></div>' +
         '<div class="v">' + esc(r.def.tap === 'made_missed' ? (r.v.pct != null ? r.v.pct + '%' : '–') : r.v.n) + '</div></div>').join('') + '</div>' +
@@ -518,8 +717,8 @@
         rows.map((r) => '<tr><td>' + esc(r.def.name) + '</td>' + quarters.map((q) => { const v = measure(r.def, sumTotals({ x: (game.totals[r.m.id] || {})[q] || {} })); return '<td>' + (r.def.tap === 'made_missed' ? v.made + '/' + v.att : v.n) + '</td>'; }).join('') +
           '<td><b>' + (r.def.tap === 'made_missed' ? r.v.made + '/' + r.v.att : r.v.n) + '</b></td></tr>').join('') + '</tbody></table></div>' : '') +
       '<button class="btn" id="copy" type="button">Copy team summary</button><p class="muted" style="font-size:13px">Team totals only, no names. Paste it into the team chat.</p>' +
-      (ctx.key ? '' : '<div class="row" style="margin-top:8px"><a class="btn o sm" href="' + teamHref(ctx.club, ctx.team) + '/g/' + game.id + '">Fix taps</a>' +
-        (game.status === 'live' ? '' : '<button class="btn o sm" id="reopen" type="button">Reopen for scorer</button>') + '<button class="btn danger sm" id="del" type="button">Delete game</button></div>') + '</div>';
+      (ctx.key ? '' : '<div class="row" style="margin-top:8px"><a class="btn o sm" href="' + teamHref(ctx.club, ctx.team) + '/g/' + game.id + '">' + (vid ? 'Add or fix taps' : 'Fix taps') + '</a>' +
+        (game.status === 'live' || vid ? '' : '<button class="btn o sm" id="reopen" type="button">Reopen for scorer</button>') + '<button class="btn danger sm" id="del" type="button">Delete game</button></div>') + '</div>';
     app.querySelector('#copy').addEventListener('click', () => { navigator.clipboard.writeText(text).then(() => toast('Copied')).catch(() => sheet('<h3>Team summary</h3><div class="linkbox" style="white-space:pre-wrap">' + esc(text) + '</div><button class="btn" data-close>Done</button>')); });
     const ro = app.querySelector('#reopen');
     if (ro) ro.addEventListener('click', async () => { await api('/games/' + game.id + '/reopen', { method: 'POST', token: ctx.tok }); location.hash = teamHref(ctx.club, ctx.team) + '/g/' + game.id; });

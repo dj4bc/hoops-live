@@ -28,9 +28,14 @@ CREATE TABLE IF NOT EXISTS tracker_games (
   scorer_key TEXT NOT NULL,   -- in the scorer's link; no account needed
   status TEXT NOT NULL DEFAULT 'live',
   created_at INTEGER NOT NULL,
-  finished_at INTEGER
+  finished_at INTEGER,
+  match_id INTEGER,           -- BasketballConnect match id
+  mode TEXT NOT NULL DEFAULT 'live', -- 'live' at the game, 'video' recorded afterwards
+  score_us INTEGER,           -- final score from BasketballConnect (video games)
+  score_them INTEGER
 );
 CREATE INDEX IF NOT EXISTS tracker_games_team ON tracker_games (club, team, created_at);
+CREATE INDEX IF NOT EXISTS tracker_games_match ON tracker_games (club, team, match_id);
 CREATE TABLE IF NOT EXISTS tracker_taps (
   game TEXT NOT NULL,
   id TEXT NOT NULL,           -- made on the phone, so a tap sent twice is only counted once
