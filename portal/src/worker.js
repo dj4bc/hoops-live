@@ -405,8 +405,9 @@ async function tracker(req, env, url) {
     if (sub === '' && m === 'GET') return gameState(env, game, who);
     if (sub === '/taps' && m === 'POST') return gameTaps(req, env, game, who);
     if (sub === '/finish' && m === 'POST') {
-      await env.DB.prepare('UPDATE tracker_games SET status = \'final\', finished_at = ? WHERE id = ?').bind(Date.now(), game.id).run();
-      return gameState(env, Object.assign({}, game, { status: 'final' }), who);
+      const at = Date.now();
+      await env.DB.prepare('UPDATE tracker_games SET status = \'final\', finished_at = ? WHERE id = ?').bind(at, game.id).run();
+      return gameState(env, Object.assign({}, game, { status: 'final', finished_at: at }), who);
     }
     if (sub === '/reopen' && m === 'POST') {
       if (who !== 'coach') fail(403, 'Only the coach can reopen a game');
@@ -470,13 +471,18 @@ async function trackerUnlock(req, env) {
 
 // Every game for the team, with totals per metric, for the game list and the season trends.
 async function trackerTeam(env, s) {
-  const { results: games } = await env.DB.prepare('SELECT id, opponent, game_date, metrics, status, created_at FROM tracker_games WHERE club = ? AND team = ? ORDER BY created_at DESC LIMIT 60').bind(s.club, s.team).all();
+  const { results: games } = await env.DB.prepare('SELECT id, opponent, game_date, metrics, status, created_at, match_id, mode, score_us, score_them FROM tracker_games WHERE club = ? AND team = ? ORDER BY created_at DESC LIMIT 60').bind(s.club, s.team).all();
   const { results: rows } = await env.DB.prepare('SELECT t.game, t.metric, t.val, COUNT(*) AS n FROM tracker_taps t JOIN tracker_games g ON g.id = t.game ' +
     'WHERE g.club = ? AND g.team = ? AND t.deleted = 0 GROUP BY t.game, t.metric, t.val').bind(s.club, s.team).all();
   const tot = {};
   rows.forEach((r) => { const g = tot[r.game] || (tot[r.game] = {}); const x = g[r.metric] || (g[r.metric] = {}); x[r.val] = r.n; });
-  return { club: s.club, team: s.team, games: games.map((g) => ({ id: g.id, opponent: g.opponent, date: g.game_date, metrics: parse(g.metrics, []), status: g.status, createdAt: g.created_at, totals: tot[g.id] || {} })) };
+  return { club: s.club, team: s.team, games: games.map((g) => Object.assign({ id: g.id, opponent: g.opponent, date: g.game_date, metrics: parse(g.metrics, []), status: g.status, createdAt: g.created_at, totals: tot[g.id] || {} }, gameLink(g))) };
 }
+// The BasketballConnect game a tracker game belongs to, and whether it was tapped live or from video afterwards.
+function gameLink(g) {
+  return { matchId: g.match_id || null, mode: g.mode === 'video' ? 'video' : 'live', score: g.score_us != null && g.score_them != null ? [g.score_us, g.score_them] : null };
+}
+const intOrNull = (x, max) => { const n = Number(x); return Number.isInteger(n) && n >= 0 && n <= max ? n : null; };
 
 async function trackerNewGame(req, env, s) {
   const b = await body(req);
@@ -490,9 +496,20 @@ async function trackerNewGame(req, env, s) {
   });
   if (!metrics.length) fail(400, 'Pick at least one thing to track');
   const date = /^\d{4}-\d{2}-\d{2}$/.test(b.date || '') ? b.date : adelaideDay();
+  // Recording from video afterwards: the game is one already played on BasketballConnect.
+  const mode = b.mode === 'video' ? 'video' : 'live';
+  const matchId = intOrNull(b.matchId, 1e10);
+  let us = intOrNull(b.scoreUs, 999), them = intOrNull(b.scoreThem, 999);
+  if (us == null || them == null) us = them = null;
+  if (mode === 'video' && !matchId) fail(400, 'Which game? Pick it from the list of past games.');
+  if (matchId) {
+    // One tracker game per BasketballConnect game: opening it again carries on where it was left.
+    const had = await env.DB.prepare('SELECT * FROM tracker_games WHERE club = ? AND team = ? AND match_id = ?').bind(s.club, s.team, matchId).first();
+    if (had) return Object.assign(await gameState(env, had, 'coach'), { existing: true });
+  }
   const id = rand(5), key = rand(8);
-  await env.DB.prepare('INSERT INTO tracker_games (id, club, team, opponent, game_date, metrics, scorer_key, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, \'live\', ?)')
-    .bind(id, s.club, s.team, clean(b.opponent, 60) || null, date, JSON.stringify(metrics), key, Date.now()).run();
+  await env.DB.prepare('INSERT INTO tracker_games (id, club, team, opponent, game_date, metrics, scorer_key, status, created_at, match_id, mode, score_us, score_them) VALUES (?, ?, ?, ?, ?, ?, ?, \'live\', ?, ?, ?, ?, ?)')
+    .bind(id, s.club, s.team, clean(b.opponent, 60) || null, date, JSON.stringify(metrics), key, Date.now(), matchId, mode, us, them).run();
   const game = await env.DB.prepare('SELECT * FROM tracker_games WHERE id = ?').bind(id).first();
   return gameState(env, game, 'coach');
 }
@@ -517,8 +534,13 @@ async function gameState(env, game, who) {
   const { results } = await env.DB.prepare('SELECT metric, val, q, COUNT(*) AS n FROM tracker_taps WHERE game = ? AND deleted = 0 GROUP BY metric, val, q').bind(game.id).all();
   const totals = {};
   results.forEach((r) => { const x = totals[r.metric] || (totals[r.metric] = {}); const q = x[r.q] || (x[r.q] = {}); q[r.val] = r.n; });
-  const out = { id: game.id, club: game.club, team: game.team, opponent: game.opponent, date: game.game_date, metrics: parse(game.metrics, []), status: game.status, createdAt: game.created_at, totals, role: who };
+  const out = Object.assign({ id: game.id, club: game.club, team: game.team, opponent: game.opponent, date: game.game_date, metrics: parse(game.metrics, []), status: game.status, createdAt: game.created_at, finishedAt: game.finished_at || null, totals, role: who }, gameLink(game));
   if (who === 'coach') out.scorerKey = game.scorer_key;
+  // From video the coach fixes taps one by one (− on a tile, ✕ on a recent tap), from any phone, so send the list.
+  if (who === 'coach' && out.mode === 'video') {
+    const { results: taps } = await env.DB.prepare('SELECT id, metric AS m, val AS v, q FROM tracker_taps WHERE game = ? AND deleted = 0 ORDER BY rowid').bind(game.id).all();
+    out.taps = taps;
+  }
   return out;
 }
 
@@ -535,7 +557,8 @@ async function gameTaps(req, env, game, who) {
     if (!okVal || !(q >= 1 && q <= 8)) return;
     stmts.push(env.DB.prepare('INSERT INTO tracker_taps (game, id, metric, val, q, ts, deleted) VALUES (?, ?, ?, ?, ?, ?, ?) ' +
       'ON CONFLICT(game, id) DO UPDATE SET deleted = MAX(deleted, excluded.deleted)')
-      .bind(game.id, e.id, e.m, e.v, q, Number(e.t) || Date.now(), e.del ? 1 : 0));
+      // A tap's time only means something live; from video it is when the coach was watching, so it is not kept.
+      .bind(game.id, e.id, e.m, e.v, q, game.mode === 'video' ? null : Number(e.t) || Date.now(), e.del ? 1 : 0));
   });
   if (stmts.length) await env.DB.batch(stmts);
   return gameState(env, game, who);
